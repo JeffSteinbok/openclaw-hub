@@ -3,6 +3,8 @@
  */
 
 import fs from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { checkMediaDirectory, ensureMediaDirectory, sameEntry, writeCameraMedia } from "../../camera-media.js";
 import https from "node:https";
 import http from "node:http";
 import path from "node:path";
@@ -33,65 +35,16 @@ export function resolveCaptureDir(configured?: string): string {
 const CAPTURE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const CAPTURE_NAME = /^[a-z0-9-]+_\d{4}-\d{2}-\d{2}T\d{4}\.jpg$/;
 
-// Require the configured output path and its existing ancestors to be physical
-// directories. A redirected directory must not become a new camera output root.
-function ensureCaptureDir(dir: string): void {
-  if (path.resolve(dir) !== dir) throw new Error("Camera output directory must be absolute");
-  try {
-    if (!fs.lstatSync(dir).isDirectory() || fs.realpathSync(dir) !== dir) {
-      throw new Error("Camera output directory must not traverse symlinks");
-    }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    ensureCaptureDir(path.dirname(dir));
-    try {
-      fs.mkdirSync(dir, { mode: 0o700 });
-    } catch (mkdirError) {
-      if ((mkdirError as NodeJS.ErrnoException).code !== "EEXIST") throw mkdirError;
-    }
-    ensureCaptureDir(dir);
-  }
-}
-
-async function writeCameraCapture(
-  dir: string,
-  basename: string,
-  write: (temporaryPath: string) => Promise<void> | void,
-): Promise<{ file: string; size: number }> {
-  if (path.basename(basename) !== basename || !CAPTURE_NAME.test(basename)) {
-    throw new Error("Invalid camera capture filename");
-  }
-  ensureCaptureDir(dir);
-  const stage = fs.mkdtempSync(path.join(dir, ".capture-"));
-  try {
-    const temporaryPath = path.join(stage, "image.jpg");
-    await write(temporaryPath);
-    ensureCaptureDir(dir);
-    if (fs.realpathSync(temporaryPath) !== temporaryPath) throw new Error("Camera output escaped the capture directory");
-    const stat = fs.lstatSync(temporaryPath);
-    if (!stat.isFile() || stat.nlink !== 1) throw new Error("Invalid camera output file");
-    fs.chmodSync(temporaryPath, 0o600);
-    const file = path.join(dir, basename);
-    // Replace the directory entry atomically, without opening any existing
-    // destination that could be a symlink or hard link to another file.
-    fs.renameSync(temporaryPath, file);
-    return { file, size: stat.size };
-  } finally {
-    if (fs.existsSync(stage) && fs.realpathSync(stage) === stage) {
-      fs.rmSync(stage, { recursive: true, force: true });
-    }
-  }
-}
-
 export function pruneCameraCaptures(captureDir: string, now = Date.now()): void {
   try {
-    if (fs.realpathSync(captureDir) !== captureDir) return;
+    const directory = checkMediaDirectory(captureDir);
     for (const entry of fs.readdirSync(captureDir, { withFileTypes: true })) {
       if (!entry.isFile() || !CAPTURE_NAME.test(entry.name)) continue;
       const file = path.join(captureDir, entry.name);
       try {
         const stat = fs.lstatSync(file);
-        if (stat.isFile() && now - stat.mtimeMs > CAPTURE_TTL_MS) fs.unlinkSync(file);
+        checkMediaDirectory(captureDir, directory);
+        if (stat.isFile() && stat.nlink === 1 && now - stat.mtimeMs > CAPTURE_TTL_MS) fs.unlinkSync(file);
       } catch {
         // Another capture or cleanup may have already removed this file.
       }
@@ -306,19 +259,21 @@ export async function cameraSnapshot(
   name: string,
   entityId: string,
   captureDir: string,
+  expectedDirectory?: fs.Stats,
 ): Promise<string | null> {
   const ts = new Date().toISOString().replace(/[:.]/g, "").slice(0, 15);
   const url = `${baseUrl}/api/camera_proxy/${entityId}`;
   try {
+    if (!CAPTURE_NAME.test(`${name}_${ts}.jpg`)) return null;
+    const directory = expectedDirectory ? checkMediaDirectory(captureDir, expectedDirectory) : ensureMediaDirectory(captureDir);
     const res = await httpRequest("GET", url, { Authorization: `Bearer ${token}` }, undefined, 15_000);
     if (res.status < 200 || res.status >= 300) return null;
     const buf = res.rawBody;
     if (buf.length < 3 || buf[0] !== 0xff || buf[1] !== 0xd8) return null;
-    const { file } = await writeCameraCapture(captureDir, `${name}_${ts}.jpg`, (temporaryPath) => {
-      fs.writeFileSync(temporaryPath, buf, { flag: "wx", mode: 0o600 });
-    });
+    const { file } = await writeCameraMedia(captureDir, directory, `${name}_${ts}.jpg`, (fd) => fs.writeFileSync(fd, buf));
     return file;
-  } catch {
+  } catch (error) {
+    console.warn("[homeassistant] Camera snapshot refused:", error);
     return null;
   }
 }
@@ -937,46 +892,58 @@ export async function cameraCollageHandler(
 
   const snapshots: Array<[string, string]> = [];
   const failed: string[] = [];
-  for (const camName of requestedNames) {
-    const file = await cameraSnapshot(server, token, camName, CAMERAS[camName], captureDir);
-    if (file) snapshots.push([camName, file]);
-    else failed.push(camName);
-  }
-  if (!snapshots.length) return { error: "All camera snapshots failed", failed };
-
-  const { execFile } = await import("node:child_process");
-  const { promisify } = await import("node:util");
-  const execFileAsync = promisify(execFile);
-
-  const names = snapshots.map(([name]) => name);
-  const buildFilter = (withLabels: boolean): string => buildCollageFilter(names, { labels: withLabels, keyframe: Boolean(keyframe) });
-
   const ts = new Date().toISOString().replace(/[:.]/g, "").slice(0, 15);
-  const runFfmpeg = (withLabels: boolean, outPath: string) => {
-    const args = ["-y"];
-    for (const [, file] of snapshots) args.push("-i", file);
-    if (keyframe) args.push("-i", keyframe);
-    args.push("-filter_complex", buildFilter(withLabels), "-map", "[out]", "-frames:v", "1", "-update", "1", "-q:v", "3", outPath);
-    return execFileAsync("ffmpeg", args, { timeout: 30_000 });
-  };
-
-  let labeled = drawLabel;
+  const inputs: number[] = [];
+  let labeled = false;
   let output: { file: string; size: number };
   try {
-    output = await writeCameraCapture(captureDir, `collage_${ts}.jpg`, async (temporaryPath) => {
-      try {
-        await runFfmpeg(labeled, temporaryPath);
-      } catch (e: unknown) {
-        // Homebrew's ffmpeg can lack the drawtext filter. Retry without labels.
-        if (!labeled || !String((e as { stderr?: string }).stderr ?? "").includes("drawtext")) throw e;
-        labeled = false;
-        await runFfmpeg(false, temporaryPath);
+    const keyframePath = keyframe && path.resolve(keyframe);
+    const keyframeDir = keyframePath ? checkMediaDirectory(path.dirname(keyframePath)) : undefined;
+    const keyframeEntry = keyframePath ? fs.lstatSync(keyframePath) : undefined;
+    const directory = ensureMediaDirectory(captureDir);
+    for (const camName of requestedNames) {
+      const file = await cameraSnapshot(server, token, camName, CAMERAS[camName], captureDir, directory);
+      if (file) snapshots.push([camName, file]);
+      else failed.push(camName);
+    }
+    if (!snapshots.length) return { error: "All camera snapshots failed", failed };
+    const names = snapshots.map(([name]) => name);
+    labeled = drawLabel && /\bdrawtext\b/.test(spawnSync("ffmpeg", ["-hide_banner", "-filters"], { encoding: "utf8", timeout: 5000 }).stdout ?? "");
+    for (const file of [...snapshots.map(([, file]) => file), ...(keyframePath ? [keyframePath] : [])]) {
+      const parent = path.dirname(file);
+      const dir = checkMediaDirectory(parent, file === keyframePath ? keyframeDir : directory);
+      const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+      inputs.push(fd);
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile() || stat.nlink !== 1 || !sameEntry(fs.lstatSync(file), stat) ||
+          (file === keyframePath && keyframeEntry && !sameEntry(keyframeEntry, stat))) {
+        throw new Error("Invalid camera collage input");
       }
+      checkMediaDirectory(parent, dir);
+    }
+
+    // Pass the already-open files to FFmpeg. FFmpeg reads and writes the
+    // descriptors directly, without reopening filenames or buffering the JPEG.
+    const runFfmpeg = (withLabels: boolean, out: number) => new Promise<void>((resolve, reject) => {
+      const args = ["-nostdin"];
+      for (let index = 0; index < inputs.length; index++) args.push("-i", `pipe:${index + 3}`);
+      args.push("-filter_complex", buildCollageFilter(names, { labels: withLabels, keyframe: Boolean(keyframe) }),
+        "-map", "[out]", "-frames:v", "1", "-q:v", "3", "-f", "image2pipe", "pipe:1");
+      const process = spawn("ffmpeg", args, { stdio: ["ignore", out, "pipe", ...inputs], timeout: 30_000, killSignal: "SIGKILL" });
+      let stderr = "";
+      process.stderr?.setEncoding("utf8").on("data", (chunk: string) => { stderr = (stderr + chunk).slice(-4096); });
+      process.once("error", reject);
+      process.once("close", (code) => code === 0 ? resolve() : reject(new Error(stderr || `FFmpeg exited with code ${code}`)));
     });
-  } catch (e: unknown) {
-    const err = e as { stderr?: string; message?: string };
-    // stderr is "" when ffmpeg never started (e.g. ENOENT), so fall through to the message
-    return { error: "ffmpeg error", detail: (err.stderr || err.message || String(e)).slice(-500) };
+
+    output = await writeCameraMedia(captureDir, directory, `collage_${ts}.jpg`, (fd) => runFfmpeg(labeled, fd));
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    console.warn("[homeassistant] Camera collage refused:", error);
+    if (!snapshots.length) return { error: "All camera snapshots failed", failed: requestedNames };
+    return { error: "ffmpeg error", detail: detail.slice(-500) };
+  } finally {
+    for (const fd of inputs) fs.closeSync(fd);
   }
 
   const sizeKb = Math.round(output.size / 1024);

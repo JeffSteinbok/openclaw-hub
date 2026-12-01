@@ -3,6 +3,7 @@
  */
 
 import fs from "node:fs";
+import { ensureMediaDirectory, writeCameraMedia } from "../../camera-media.js";
 import https from "node:https";
 import http from "node:http";
 import path from "node:path";
@@ -100,16 +101,22 @@ export async function getImage(config: LlmVisionConfig, params: { key_frame: str
   const { server, token, keyframeDir } = config;
   const kf = params.key_frame.trim();
   if (!kf) return { error: "key_frame is required" };
-  const haPath = kf.startsWith("/media/") ? "/media/local" + kf.slice(6) : kf;
-  const res = await httpRequestBinary(`${server}${haPath}`, { Authorization: `Bearer ${token}` }, 15_000);
-  if (res.status < 200 || res.status >= 300) return { error: `HTTP ${res.status}` };
-  const buf = res.buffer;
-  if (buf.length < 3 || buf[0] !== 0xff || buf[1] !== 0xd8) return { error: "Response is not a valid JPEG" };
-  fs.mkdirSync(keyframeDir, { recursive: true });
-  const filename = kf.split("/").pop()!;
-  const localPath = path.join(keyframeDir, filename);
-  fs.writeFileSync(localPath, buf);
-  return { file: localPath, size_kb: Math.round(buf.length / 1024) };
+  const filename = path.posix.basename(kf);
+  if (!/^[^/?#\\]+\.jpe?g$/i.test(filename)) return { error: "key_frame must identify a JPEG" };
+  const dir = path.resolve(keyframeDir);
+  try {
+    const directory = ensureMediaDirectory(dir);
+    const haPath = kf.startsWith("/media/") ? "/media/local" + kf.slice(6) : kf;
+    const res = await httpRequestBinary(`${server}${haPath}`, { Authorization: `Bearer ${token}` }, 15_000);
+    if (res.status < 200 || res.status >= 300) return { error: `HTTP ${res.status}` };
+    const buf = res.buffer;
+    if (buf.length < 3 || buf[0] !== 0xff || buf[1] !== 0xd8) return { error: "Response is not a valid JPEG" };
+    const { file } = await writeCameraMedia(dir, directory, filename, (fd) => fs.writeFileSync(fd, buf));
+    return { file, size_kb: Math.round(buf.length / 1024) };
+  } catch (error) {
+    console.warn("[llmvision] Camera keyframe refused:", error);
+    return { error: "Could not save keyframe" };
+  }
 }
 
 export async function analyzeImage(config: LlmVisionConfig, params: {

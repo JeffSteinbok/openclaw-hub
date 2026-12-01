@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-11-30
+
+- Check camera media directory identities during Home Assistant captures and LLM Vision keyframe writes. Collage rendering uses verified file descriptors.
+
 ## 2026-11-26
 
 ### Added
