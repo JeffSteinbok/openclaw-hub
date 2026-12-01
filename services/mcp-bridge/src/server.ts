@@ -13,13 +13,14 @@
  * the service to be paired with the Gateway (gateway.ts).
  */
 
+import { randomUUID } from "node:crypto";
 import { isIP } from "node:net";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { authenticate, challenge, protectedResourceMetadata, type AuthConfig } from "./auth.js";
 import type { BridgeConfig } from "./config.js";
-import { registerTools, type BridgeBackend } from "./tools.js";
+import { registerTools, type BridgeBackend, type ToolAudit } from "./tools.js";
 
 export const MCP_PATH = "/mcp";
 const PRM_PATHS = new Set(["/.well-known/oauth-protected-resource", `/.well-known/oauth-protected-resource${MCP_PATH}`]);
@@ -44,12 +45,14 @@ export interface ServerOptions {
   backend?: BridgeBackend;
 }
 
-export function buildMcpServer(config: BridgeConfig, now: () => Date = () => new Date(), backend?: BridgeBackend): McpServer {
+export function buildMcpServer(
+  config: BridgeConfig, now: () => Date = () => new Date(), backend?: BridgeBackend, audit?: ToolAudit,
+): McpServer {
   const server = new McpServer(
     { name: config.name, version: "0.3.3" },
     config.instructions ? { instructions: config.instructions } : undefined,
   );
-  registerTools(server, config, now, backend);
+  registerTools(server, config, now, backend, audit);
   return server;
 }
 
@@ -235,7 +238,10 @@ export function createMcpHttpServer(options: ServerOptions): Server {
     const instructions = tools.length === config.tools.length ? config.instructions : undefined;
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     try {
-      const server = buildMcpServer({ ...config, instructions, tools }, options.now, options.backend);
+      const server = buildMcpServer({ ...config, instructions, tools }, options.now, options.backend, (tool, success) => {
+        log(`tool outcome ip=${origin.ip} via=${origin.via} client=${client} ` +
+            `tool=${encodeURIComponent(tool)} outcome=${success ? "success" : "failure"} id=${randomUUID()}`);
+      });
       res.on("close", () => {
         void transport.close();
         void server.close();

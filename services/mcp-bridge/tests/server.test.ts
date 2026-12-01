@@ -385,6 +385,25 @@ describe("configured tools", () => {
     }
   });
 
+  it("audits completed tool outcomes without logging request or response content", async () => {
+    const { s, call } = await serverWith({}, true);
+    try {
+      const start = logs.length;
+      await call("tools/call", { name: "control_house", arguments: { request: "private test content" } });
+      await call("tools/call", { name: "house_status" });
+      const outcomes = logs.slice(start).filter((line) => line.startsWith("tool outcome "));
+      const prefix = `tool outcome ip=- via=local client=${OCTODOT} tool=`;
+      const suffix = / id=[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+      expect(outcomes.map((line) => line.replace(suffix, " id=UUID"))).toEqual([
+        prefix + "control_house outcome=success id=UUID",
+        prefix + "house_status outcome=failure id=UUID",
+      ]);
+      expect(outcomes[0].match(suffix)?.[0]).not.toEqual(outcomes[1].match(suffix)?.[0]);
+    } finally {
+      s.close();
+    }
+  });
+
   it("offers only ping when not paired", async () => {
     const { s, tools } = await serverWith(null);
     expect(await tools()).toEqual({ ping: true });

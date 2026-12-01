@@ -150,3 +150,5 @@ The direct TCP listener remains available for local probes and is bound before s
 a directory lock also serializes proxy startup across different TCP ports. Socket cleanup requires a
 failed connection and an unchanged socket entry.
 Refusals include the reason, and sends include only the destination name.
+
+Completed tool handlers emit one `tool outcome` audit line with the verified OAuth client ID, validated origin, configured tool name, outcome, and a server-generated UUID. Audit records contain only these fields.

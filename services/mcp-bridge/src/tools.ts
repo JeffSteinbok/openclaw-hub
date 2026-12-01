@@ -136,7 +136,11 @@ function runTool(spec: ToolSpec, config: BridgeConfig, backend: BridgeBackend, n
     });
 }
 
-export function registerTools(server: McpServer, config: BridgeConfig, now: () => Date, backend?: BridgeBackend): void {
+export type ToolAudit = (tool: string, success: boolean) => void;
+
+export function registerTools(
+  server: McpServer, config: BridgeConfig, now: () => Date, backend?: BridgeBackend, audit?: ToolAudit,
+): void {
   server.registerTool(
     "ping",
     {
@@ -144,7 +148,11 @@ export function registerTools(server: McpServer, config: BridgeConfig, now: () =
       description: "Check that this MCP server is reachable. Returns pong and the server time.",
       annotations: READ_ONLY,
     },
-    async () => ({ content: [{ type: "text", text: `pong ${now().toISOString()}` }] }),
+    async () => {
+      const time = now().toISOString();
+      audit?.("ping", true);
+      return { content: [{ type: "text", text: `pong ${time}` }] };
+    },
   );
   if (!backend) return;
 
@@ -185,6 +193,7 @@ export function registerTools(server: McpServer, config: BridgeConfig, now: () =
         message: z.string().min(1).max(1000).describe("The message text, sent exactly as given"),
       };
     }
+    const run = runTool(spec, config, backend, now);
     server.registerTool(
       spec.name,
       {
@@ -193,7 +202,11 @@ export function registerTools(server: McpServer, config: BridgeConfig, now: () =
         ...(Object.keys(inputSchema).length ? { inputSchema } : {}),
         annotations: spec.kind === "read" ? READ_ONLY : CHANGES,
       },
-      runTool(spec, config, backend, now) as never,
+      async (params: Record<string, unknown>) => {
+        const result = await run(params);
+        audit?.(spec.name, !result.isError);
+        return result;
+      },
     );
   }
 }
