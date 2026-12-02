@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- MCP bridge records completed tool outcomes for connection auditing.
+
 ## 2026-11-30
 
 - Check camera media directory identities during Home Assistant captures and LLM Vision keyframe writes. Collage rendering uses verified file descriptors.
