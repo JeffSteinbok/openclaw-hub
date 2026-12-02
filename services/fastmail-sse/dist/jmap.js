@@ -51,8 +51,14 @@ async function resyncEmails(token, accountId, inboxIds) {
     // replayed from this checkpoint, even if the SSE push arrived earlier.
     const snapshot = await jmap(token, [["Email/get", { accountId, ids: [] }, "snapshot"]]);
     const state = emailState(methodArgs(snapshot, "Email/get")["state"]);
+    // Configured mailbox IDs are shared across accounts. Query only IDs
+    // present in this account.
+    const mailboxes = await jmap(token, [
+        ["Mailbox/get", { accountId, ids: inboxIds, properties: ["id"] }, "mailboxes"],
+    ]);
+    const monitored = methodArgs(mailboxes, "Mailbox/get")["list"];
     const ids = new Set();
-    for (const inMailbox of inboxIds) {
+    for (const { id: inMailbox } of monitored) {
         let position = 0;
         let queryState;
         while (true) {

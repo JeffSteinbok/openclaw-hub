@@ -48,14 +48,19 @@ describe("fetchNewEmails", () => {
             ? ["error", { type: error }]
             : [method, { created: ["arrived"], newState: "current", hasMoreChanges: false }];
         }
+        if (method === "Mailbox/get") {
+          expect(args["ids"]).toEqual(["inbox", "other-account-inbox"]);
+          return [method, { list: [{ id: "inbox" }] }];
+        }
         if (method === "Email/query") {
+          expect(args["filter"]).toEqual({ inMailbox: "inbox" });
           return [method, { queryState: "stable", ids: args["position"] === 0 ? ["from-inbox"] : [] }];
         }
         const ids = args["ids"] as string[];
         return [method, { state: "snapshot", list: ids.map((id) => ({ id, mailboxIds: { inbox: true } })) }];
       });
 
-      const result = await fetchNewEmails("t", "acct", "old", ["inbox"]);
+      const result = await fetchNewEmails("t", "acct", "old", ["inbox", "other-account-inbox"]);
       expect(result.newState).toBe("current");
       expect(result.emails.map((email) => email.id)).toEqual(["partial", "from-inbox", "arrived"]);
       expect(calls.filter(([method]) => method === "Email/query").map(([, args]) => args["position"]))
