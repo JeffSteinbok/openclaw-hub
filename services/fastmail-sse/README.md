@@ -142,7 +142,10 @@ expired that state, it scans the monitored mailboxes and skips message IDs alrea
 checkpointed for that account. State files from older builds have no delivery
 history, so an expired cursor on the first resync can replay older mail still in
 the monitored mailboxes. A crash between an external send and saving its
-checkpoint can also replay that send.
+checkpoint can also replay that send. Failed processing attempts are saved by
+account and message ID. After three failures, the service logs that it is
+skipping the message and continues processing later mail. The skipped message
+stays out of the delivered checkpoint and is left unread by this service.
 
 Generic `mail_rules` syntax, match fields, ordering, and reusable examples live in the [Carapace Mail Runtime](https://github.com/JeffSteinbok/carapace-mail-runtime).
 

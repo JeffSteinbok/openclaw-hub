@@ -81,7 +81,7 @@ async function resyncEmails(token, accountId, inboxIds) {
     return { ids: [...ids], state };
 }
 export async function fetchNewEmails(token, accountId, oldState, inboxIds) {
-    const created = new Set();
+    const candidates = new Set();
     let sinceState = oldState;
     let resynced = false;
     while (true) {
@@ -92,13 +92,17 @@ export async function fetchNewEmails(token, accountId, oldState, inboxIds) {
         if (name === "error" && ["cannotCalculateChanges", "invalidArguments"].includes(String(args["type"])) && !resynced) {
             log(`warn: cannot use Email state for ${accountId.slice(0, 8)}; resyncing monitored mailboxes`);
             const snapshot = await resyncEmails(token, accountId, inboxIds);
-            snapshot.ids.forEach((id) => created.add(id));
+            snapshot.ids.forEach((id) => candidates.add(id));
             sinceState = snapshot.state;
             resynced = true;
             continue;
         }
         const changes = methodArgs(result, "Email/changes");
-        (changes["created"] ?? []).forEach((id) => created.add(id));
+        (changes["created"] ?? []).forEach((id) => candidates.add(id));
+        // A message can move between monitored mailboxes while the snapshot is
+        // scanning them. Recheck updated IDs against their current membership.
+        if (resynced)
+            (changes["updated"] ?? []).forEach((id) => candidates.add(id));
         const nextState = emailState(changes["newState"]);
         if (changes["hasMoreChanges"] && nextState === sinceState) {
             throw new Error("JMAP changes cursor did not advance");
@@ -107,7 +111,7 @@ export async function fetchNewEmails(token, accountId, oldState, inboxIds) {
         if (!changes["hasMoreChanges"])
             break;
     }
-    const ids = [...created];
+    const ids = [...candidates];
     const emails = [];
     for (let i = 0; i < ids.length; i += GET_BATCH_SIZE) {
         const getResult = await jmap(token, [

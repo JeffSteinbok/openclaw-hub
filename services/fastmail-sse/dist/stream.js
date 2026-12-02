@@ -12,13 +12,20 @@ import { executeRules } from "carapace-mail-runtime";
 import { homedir } from "node:os";
 import { join } from "node:path";
 const PIPELINE_WORKSPACE = join(homedir(), ".openclaw/services/mail-runtime");
+const MAX_DELIVERY_ATTEMPTS = 3;
 // ── Notify (process single email) ────────────────────────────
 async function notify(email, options) {
     const envelope = emailToEnvelope(email, options.accountId);
     const provider = new FastmailProviderClient(options.token, log);
     const [matched, results] = await executeRules(envelope, options.pipelineRules, options.registry, provider, {
         workspace: PIPELINE_WORKSPACE,
-        logger: log,
+        logger: (message) => {
+            // The pinned runtime reports caught action, body and attachment errors
+            // through this callback. Turn them back into delivery failures.
+            if (message.startsWith("error in mail action "))
+                throw new Error(message);
+            log(message);
+        },
         config: options.runtimeConfig,
     });
     logPipelineEvent(envelope, matched, results);
@@ -37,12 +44,35 @@ export async function stream(token, config) {
         const result = await fetchNewEmails(token, accountId, oldState, config.inboxIds);
         const delivered = deliveredIds[accountId] ??= [];
         const seen = new Set(delivered);
+        const failures = Object.assign(Object.create(null), state.FailedEmailAttempts?.[accountId]);
         const handled = [];
         try {
             for (const email of result.emails) {
-                if (seen.has(email.id))
+                const attempts = failures[email.id] ?? 0;
+                if (seen.has(email.id) || attempts >= MAX_DELIVERY_ATTEMPTS)
                     continue;
-                await notify(email, { ...config, accountId, token });
+                try {
+                    await notify(email, { ...config, accountId, token });
+                }
+                catch (error) {
+                    const attempt = failures[email.id] = attempts + 1;
+                    (state.FailedEmailAttempts ??= {})[accountId] = failures;
+                    saveState(state);
+                    log(`mail delivery failed for ${accountId}/${email.id} (attempt ${attempt}/${MAX_DELIVERY_ATTEMPTS}): ${error}`);
+                    if (attempt < MAX_DELIVERY_ATTEMPTS)
+                        throw error;
+                    log(`mail delivery retries exhausted for ${accountId}/${email.id}; advancing without delivery`);
+                    continue;
+                }
+                if (attempts > 0 && state.FailedEmailAttempts) {
+                    delete failures[email.id];
+                    if (Object.keys(failures).length)
+                        state.FailedEmailAttempts[accountId] = failures;
+                    else
+                        delete state.FailedEmailAttempts[accountId];
+                    if (!Object.keys(state.FailedEmailAttempts).length)
+                        delete state.FailedEmailAttempts;
+                }
                 seen.add(email.id);
                 delivered.push(email.id);
                 handled.push(email.id);

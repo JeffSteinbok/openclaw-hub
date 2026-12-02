@@ -68,6 +68,30 @@ describe("fetchNewEmails", () => {
     },
   );
 
+  it("recovers a message moved into a mailbox that was already scanned", async () => {
+    let firstMailboxScanned = false;
+    const calls = stubJmap((method, args) => {
+      if (method === "Email/changes") {
+        if (args["sinceState"] === "expired") return ["error", { type: "cannotCalculateChanges" }];
+        expect(firstMailboxScanned).toBe(true);
+        return [method, { newState: "current", created: [], updated: ["moved"], hasMoreChanges: false }];
+      }
+      if (method === "Mailbox/get") return [method, { list: [{ id: "first" }, { id: "second" }] }];
+      if (method === "Email/query") {
+        if ((args["filter"] as { inMailbox: string }).inMailbox === "first") firstMailboxScanned = true;
+        // The move happens after the first query and before the second.
+        return [method, { queryState: "stable", ids: [] }];
+      }
+      const list = (args["ids"] as string[]).map((id) => ({ id, mailboxIds: { first: true } }));
+      return [method, { state: "snapshot", list }];
+    });
+
+    const result = await fetchNewEmails("t", "acct", "expired", ["first", "second"]);
+    expect(calls.filter(([method]) => method === "Email/query")).toHaveLength(2);
+    expect(result.emails.map((email) => email.id)).toEqual(["moved"]);
+    expect(result.newState).toBe("current");
+  });
+
   it("drains more than twenty change pages without waiting for another push", async () => {
     stubJmap((method, args) => {
       if (method === "Email/changes") {
