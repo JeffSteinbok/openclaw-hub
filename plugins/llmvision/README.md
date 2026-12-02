@@ -2,6 +2,8 @@
 
 Home Assistant LLM Vision integration for Octo. This plugin exposes Python-backed tools that query the LLM Vision timeline, download timeline keyframes, trigger new image analysis runs, and create timeline events through the Home Assistant REST API.
 
+Downloaded keyframes are published atomically in a physical directory owned by the OpenClaw user. New keyframe directories are private.
+
 ## Tools
 
 | Tool | Description |

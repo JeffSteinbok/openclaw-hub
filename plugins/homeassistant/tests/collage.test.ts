@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { ensureMediaDirectory, writeCameraMedia } from "../../camera-media.js";
 import { buildCollageFilter, cameraCollageHandler, cameraSnapshot, keyframeAllowed, pruneCameraCaptures, resolveCaptureDir } from "../src/handlers.js";
 
 const six = ["front-doorbell", "front-doorbell-package", "driveway", "backyard-left", "backyard-right", "garage"];
@@ -128,9 +129,12 @@ it.skipIf(!hasFfmpeg)("writes a real collage inside the capture directory withou
     const victim = path.join(outside, "keep.jpg");
     const output = path.join(captureDir, "collage_2026-11-26T1500.jpg");
     fs.writeFileSync(victim, "untouched");
-    fs.symlinkSync(victim, output);
+    fs.linkSync(victim, output);
+    const keyframe = path.join(captureDir, "event.jpg");
+    fs.copyFileSync(jpeg, keyframe);
     expect(await cameraSnapshot(baseUrl, "test", "../escape", "camera.garage", captureDir)).toBeNull();
-    expect(await cameraCollageHandler(config, { camera_names: ["garage"] })).toMatchObject({ file: output });
+    expect(await cameraCollageHandler(config, { camera_names: ["garage"], keyframe })).toMatchObject({ file: output, keyframe });
+    expect(fs.statSync(output).ino).not.toBe(fs.statSync(victim).ino);
     expect(fs.realpathSync(output)).toBe(output);
     expect(fs.readFileSync(output).subarray(0, 3)).toEqual(Buffer.from([255, 216, 255]));
     expect(fs.readFileSync(victim, "utf8")).toBe("untouched");
@@ -139,5 +143,26 @@ it.skipIf(!hasFfmpeg)("writes a real collage inside the capture directory withou
     vi.useRealTimers();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("refuses to publish or remove a staging directory replaced during the write", async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "capture-swap-")));
+  try {
+    const identity = ensureMediaDirectory(root);
+    let replacement = "";
+    await expect(writeCameraMedia(root, identity, "collage.jpg", (fd) => {
+      const stage = fs.readdirSync(root).find((entry) => entry.startsWith(".capture-"))!;
+      const dir = path.join(root, stage);
+      fs.renameSync(dir, path.join(root, "original"));
+      fs.mkdirSync(dir);
+      replacement = path.join(dir, "image.jpg");
+      fs.writeFileSync(replacement, "replacement");
+      fs.writeFileSync(fd, "original");
+    })).rejects.toThrow("Camera media directory changed");
+    expect(fs.existsSync(path.join(root, "collage.jpg"))).toBe(false);
+    expect(fs.readFileSync(replacement, "utf8")).toBe("replacement");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

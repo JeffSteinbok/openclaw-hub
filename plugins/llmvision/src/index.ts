@@ -9,6 +9,11 @@ import {
   timelineGet, getImage, analyzeImage, createEvent,
 } from "./handlers.js";
 
+// macOS exposes /tmp as a symlink to this physical path.
+const DEFAULT_KEYFRAME_DIR = process.platform === "darwin"
+  ? "/private/tmp/openclaw/llmvision_keyframes"
+  : "/tmp/openclaw/llmvision_keyframes";
+
 function stripTrailingSlashes(s: string): string {
   while (s.endsWith("/")) s = s.slice(0, -1);
   return s;
@@ -51,7 +56,7 @@ export const createEntry = definePlugin({
           const pluginConfig: LlmVisionConfig = {
             server: requireServer(config.server),
             token: config.token ?? "",
-            keyframeDir: config.keyframeDir?.trim() || "/tmp/openclaw/llmvision_keyframes",
+            keyframeDir: config.keyframeDir?.trim() || DEFAULT_KEYFRAME_DIR,
           };
           return await timelineGet(pluginConfig, { days, limit, start_time, end_time, include_false_positives });
         } catch (e) {
@@ -70,7 +75,7 @@ export const createEntry = definePlugin({
           const pluginConfig: LlmVisionConfig = {
             server: requireServer(config.server),
             token: config.token ?? "",
-            keyframeDir: config.keyframeDir?.trim() || "/tmp/openclaw/llmvision_keyframes",
+            keyframeDir: config.keyframeDir?.trim() || DEFAULT_KEYFRAME_DIR,
           };
           return await getImage(pluginConfig, { key_frame });
         } catch (e) {
@@ -99,7 +104,7 @@ export const createEntry = definePlugin({
           const pluginConfig: LlmVisionConfig = {
             server: requireServer(config.server),
             token: config.token ?? "",
-            keyframeDir: config.keyframeDir?.trim() || "/tmp/openclaw/llmvision_keyframes",
+            keyframeDir: config.keyframeDir?.trim() || DEFAULT_KEYFRAME_DIR,
           };
           return await analyzeImage(pluginConfig, {
             camera_entity,
@@ -136,7 +141,7 @@ export const createEntry = definePlugin({
           const pluginConfig: LlmVisionConfig = {
             server: requireServer(config.server),
             token: config.token ?? "",
-            keyframeDir: config.keyframeDir?.trim() || "/tmp/openclaw/llmvision_keyframes",
+            keyframeDir: config.keyframeDir?.trim() || DEFAULT_KEYFRAME_DIR,
           };
           return await createEvent(pluginConfig, {
             title,

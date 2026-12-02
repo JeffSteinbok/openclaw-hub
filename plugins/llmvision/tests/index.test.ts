@@ -1,17 +1,20 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import http from "node:http";
+import fs from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { EventEmitter } from "node:events";
 
 afterEach(() => vi.restoreAllMocks());
 
-function mockHttp(body: string, statusCode = 200) {
+function mockHttp(body: string | Buffer, statusCode = 200, beforeResponse?: () => void) {
   const res = new EventEmitter() as NodeJS.EventEmitter & { statusCode: number; headers: Record<string,string> };
   res.statusCode = statusCode; res.headers = {};
   const req = new EventEmitter() as NodeJS.EventEmitter & { destroy:()=>void; end:()=>void; write:()=>void };
   req.destroy = vi.fn(); req.end = vi.fn(); req.write = vi.fn();
   vi.spyOn(http, "request").mockImplementationOnce((_url, _opts, cb) => {
     if (cb) cb(res as Parameters<typeof cb>[0]);
-    setTimeout(() => { res.emit("data", Buffer.from(body)); res.emit("end"); }, 0);
+    setTimeout(() => { beforeResponse?.(); res.emit("data", typeof body === "string" ? Buffer.from(body) : body); res.emit("end"); }, 0);
     return req as unknown as ReturnType<typeof http.request>;
   });
 }
@@ -98,5 +101,50 @@ describe("llmvision_create_event", () => {
     const { api } = await loadPlugin();
     const data = resultText(await api.tools["llmvision_create_event"].execute("id", { title: "Motion", description: "Person at door", label: "Person" }));
     expect(data).toHaveProperty("result");
+  });
+});
+
+describe("llmvision_get_image", () => {
+  const jpeg = Buffer.from([255, 216, 255, 217]);
+  const params = { key_frame: "/media/llmvision/snapshots/event.jpg" };
+
+  it("publishes a new keyframe without modifying a hardlinked destination", async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "llmvision-keyframe-")));
+    try {
+      const keyframeDir = join(root, "snapshots");
+      const { api } = await loadPlugin({ keyframeDir });
+      const download = () => api.tools["llmvision_get_image"].execute("id", params);
+      const file = join(keyframeDir, "event.jpg");
+      mockHttp(jpeg);
+      expect(resultText(await download())).toMatchObject({ file });
+      expect(fs.statSync(keyframeDir).mode & 0o777).toBe(0o700);
+      const victim = join(root, "keep.jpg");
+      fs.unlinkSync(file);
+      fs.writeFileSync(victim, "untouched");
+      fs.linkSync(victim, file);
+      mockHttp(jpeg);
+      expect(resultText(await download())).toMatchObject({ file });
+      expect(fs.readFileSync(file)).toEqual(jpeg);
+      expect(fs.readFileSync(victim, "utf8")).toBe("untouched");
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a replacement directory after a download begins", async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "llmvision-keyframe-")));
+    try {
+      const keyframeDir = join(root, "snapshots");
+      const { api } = await loadPlugin({ keyframeDir });
+      mockHttp(jpeg, 200, () => {
+        fs.renameSync(keyframeDir, join(root, "original"));
+        fs.mkdirSync(keyframeDir, { mode: 0o700 });
+      });
+      const result = await api.tools["llmvision_get_image"].execute("id", params);
+      expect(resultText(result)).toMatchObject({ error: "Could not save keyframe" });
+      expect(fs.readdirSync(keyframeDir)).toEqual([]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });
