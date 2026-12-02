@@ -121,7 +121,6 @@ describe("TestParseAuthResults", () => {
       subject: "Hello",
       receivedAt: "2024-01-01T00:00:00Z",
       "header:Authentication-Results:asText:all": [
-        "phl-mx-02.messagingengine.com; x-csa=none; x-ptr=pass",
         "phl-mx-02.messagingengine.com;\n dkim=pass;\n spf=pass;\n dmarc=pass",
       ],
     };
@@ -144,6 +143,20 @@ describe("TestParseAuthResults", () => {
     };
     const envelope = emailToEnvelope(email, "acct1");
     expect(envelope.auth_results?.dmarc).toBe("fail");
+  });
+
+  it("does not take a missing verdict from any lower Fastmail-looking field", async () => {
+    const { emailToEnvelope } = await import("../src/email.js");
+    const envelope = emailToEnvelope({
+      id: "msg3",
+      "header:Authentication-Results:asText:all": [
+        "phl-mx-02.messagingengine.com; spf=fail",
+        "stl-mx-03.messagingengine.com; dkim=pass; dmarc=pass",
+      ],
+    }, "acct1");
+    expect(envelope.auth_results?.spf).toBe("fail");
+    expect(envelope.auth_results?.dkim).toBeUndefined();
+    expect(envelope.auth_results?.dmarc).toBeUndefined();
   });
 
   it("should not trust Authentication-Results without a Fastmail header first", async () => {

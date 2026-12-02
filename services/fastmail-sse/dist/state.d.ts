@@ -3,6 +3,7 @@
  */
 export interface SseState {
     EmailStates?: Record<string, string>;
+    DeliveredEmailIds?: Record<string, string[]>;
     Email?: string;
     [key: string]: unknown;
 }

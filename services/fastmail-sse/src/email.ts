@@ -87,21 +87,11 @@ export function parseAuthResults(raw: string | null | undefined): AuthResults | 
 /** Fastmail's MX hosts stamp their verdicts with this authserv-id. */
 const TRUSTED_AUTHSERV_ID = /(^|\.)messagingengine\.com$/i;
 
-/**
- * Keep only the Authentication-Results headers Fastmail added itself.
- *
- * Receiving servers prepend their headers, so Fastmail's come first. Anything
- * after the first foreign one was added upstream or by the sender, and a
- * forged "dmarc=pass" there must not count.
- */
+/** Use only the first Authentication-Results field and require a Fastmail authserv-id. */
 export function trustedAuthResults(headers: string[] | null | undefined): string | undefined {
-  const trusted: string[] = [];
-  for (const header of headers ?? []) {
-    const authservId = header.split(";", 1)[0].trim().split(/\s+/)[0] ?? "";
-    if (!TRUSTED_AUTHSERV_ID.test(authservId)) break;
-    trusted.push(header.trim());
-  }
-  return trusted.length ? trusted.join(";\n") : undefined;
+  const header = headers?.[0]?.trim();
+  const authservId = header?.match(/^([^;\s]+)(?:\s+\d+)?\s*;/)?.[1];
+  return authservId && TRUSTED_AUTHSERV_ID.test(authservId) ? header : undefined;
 }
 
 // ── Envelope conversion ──────────────────────────────────────

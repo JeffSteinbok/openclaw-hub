@@ -57,6 +57,16 @@ describe("TestResultDispatch", () => {
     expect(mockLog).toHaveBeenCalledWith("note");
   });
 
+  it.each(["message", "agent_handoff"])("propagates a failed %s for retry", async (kind) => {
+    const { execFileSync } = await import("node:child_process");
+    vi.mocked(execFileSync).mockImplementationOnce(() => { throw new Error("delivery unavailable"); });
+
+    expect(() => dispatchResults([{ kind, payload: { message: "retry" } }], {
+      channel: "discord",
+      target: "test-target",
+    })).toThrow("delivery unavailable");
+  });
+
   it("should log unknown result kinds", async () => {
     const { log } = await import("../src/config.js");
     const mockLog = log as ReturnType<typeof vi.fn>;

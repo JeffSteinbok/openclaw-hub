@@ -137,6 +137,13 @@ Create `~/.openclaw/services/fastmail-sse-config.json` (see `config.example.json
 
 **mark_read**: Mark processed inbox mail as read (default `false`). Turn it on for an assistant's own inbox, and leave it off for personal inboxes the service only watches.
 
+On reconnect the service catches up from its saved JMAP state. If Fastmail has
+expired that state, it scans the monitored mailboxes and skips message IDs already
+checkpointed for that account. State files from older builds have no delivery
+history, so an expired cursor on the first resync can replay older mail still in
+the monitored mailboxes. A crash between an external send and saving its
+checkpoint can also replay that send.
+
 Generic `mail_rules` syntax, match fields, ordering, and reusable examples live in the [Carapace Mail Runtime](https://github.com/JeffSteinbok/carapace-mail-runtime).
 
 ### FastMail-exposed actions

@@ -18,6 +18,7 @@ export function deliver(msg, channel, target) {
         else {
             log(`error: delivery failed: ${err.message ?? e}`);
         }
+        throw e;
     }
 }
 // ── Agent handoff ────────────────────────────────────────────
@@ -46,6 +47,7 @@ export function handoffToAgent(agent, message, sessionKey) {
         else {
             log(`error: agent handoff failed: ${err.message ?? e}`);
         }
+        throw e;
     }
 }
 // ── Dispatch results ─────────────────────────────────────────

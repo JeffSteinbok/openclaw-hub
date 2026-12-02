@@ -35,6 +35,10 @@ export interface JmapEmail {
 }
 export declare function jmap(token: string, calls: JmapMethodCall[]): Promise<JmapResponse>;
 export declare function getJmapSession(token: string): Promise<Record<string, unknown>>;
-export declare function fetchNewEmails(token: string, accountId: string, oldState: string, inboxIds: string[]): Promise<JmapEmail[]>;
+export interface NewEmailsResult {
+    emails: JmapEmail[];
+    newState: string;
+}
+export declare function fetchNewEmails(token: string, accountId: string, oldState: string, inboxIds: string[]): Promise<NewEmailsResult>;
 export declare function markAsRead(token: string, accountId: string, emailIds: string[]): Promise<void>;
 export declare function getMailboxNames(token: string, accountId: string, inboxIds: string[]): Promise<Record<string, string>>;

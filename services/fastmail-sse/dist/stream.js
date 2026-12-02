@@ -12,29 +12,6 @@ import { executeRules } from "carapace-mail-runtime";
 import { homedir } from "node:os";
 import { join } from "node:path";
 const PIPELINE_WORKSPACE = join(homedir(), ".openclaw/services/mail-runtime");
-// Dedup window: skip emails we've already processed within this TTL (ms).
-const DEDUP_TTL_MS = 60_000;
-const recentlyProcessed = new Map();
-function markProcessed(emailId) {
-    recentlyProcessed.set(emailId, Date.now());
-}
-function wasRecentlyProcessed(emailId) {
-    const ts = recentlyProcessed.get(emailId);
-    if (ts == null)
-        return false;
-    if (Date.now() - ts > DEDUP_TTL_MS) {
-        recentlyProcessed.delete(emailId);
-        return false;
-    }
-    return true;
-}
-function pruneDedup() {
-    const now = Date.now();
-    for (const [id, ts] of recentlyProcessed) {
-        if (now - ts > DEDUP_TTL_MS)
-            recentlyProcessed.delete(id);
-    }
-}
 // ── Notify (process single email) ────────────────────────────
 async function notify(email, options) {
     const envelope = emailToEnvelope(email, options.accountId);
@@ -53,7 +30,34 @@ async function notify(email, options) {
 // ── SSE stream ───────────────────────────────────────────────
 export async function stream(token, config) {
     const state = loadState();
-    const emailStates = state.EmailStates ?? {};
+    const emailStates = state.EmailStates ??= {};
+    const deliveredIds = state.DeliveredEmailIds ??= {};
+    const accounts = config.runtimeConfig["accounts"];
+    async function reconcile(accountId, oldState) {
+        const result = await fetchNewEmails(token, accountId, oldState, config.inboxIds);
+        const delivered = deliveredIds[accountId] ??= [];
+        const seen = new Set(delivered);
+        const handled = [];
+        try {
+            for (const email of result.emails) {
+                if (seen.has(email.id))
+                    continue;
+                await notify(email, { ...config, accountId, token });
+                seen.add(email.id);
+                delivered.push(email.id);
+                handled.push(email.id);
+                // Persist before advancing the cursor so a retry can skip prior deliveries.
+                saveState(state);
+            }
+        }
+        finally {
+            if (handled.length && accounts?.[accountId]?.mark_read === true) {
+                await markAsRead(token, accountId, handled);
+            }
+        }
+        emailStates[accountId] = result.newState;
+        saveState(state);
+    }
     // Seed missing accounts from legacy single-account state
     for (const acctId of config.accountIds) {
         if (!(acctId in emailStates) && state.Email) {
@@ -75,79 +79,55 @@ export async function stream(token, config) {
     const reader = resp.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
-    while (true) {
-        const { done, value } = await reader.read();
-        if (done)
-            break;
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split("\n");
-        buffer = lines.pop() ?? "";
-        for (const rawLine of lines) {
-            const line = rawLine.trimEnd();
-            if (!line ||
-                line.startsWith(":") ||
-                line.startsWith("event:") ||
-                line.startsWith("id:"))
-                continue;
-            if (!line.startsWith("data:"))
-                continue;
-            let data;
-            try {
-                data = JSON.parse(line.slice(5).trim());
-            }
-            catch {
-                continue;
-            }
-            const changed = data["changed"] ?? {};
-            let stateChanged = false;
-            for (const acctId of config.accountIds) {
-                const acctChanged = changed[acctId] ?? {};
-                const newEmailState = acctChanged["Email"];
-                if (!newEmailState)
+    try {
+        // Reconnects must retry a saved cursor even if the mailbox sends no new push.
+        for (const accountId of config.accountIds) {
+            const oldState = emailStates[accountId];
+            if (oldState)
+                await reconcile(accountId, oldState);
+        }
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done)
+                break;
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split("\n");
+            buffer = lines.pop() ?? "";
+            for (const rawLine of lines) {
+                const line = rawLine.trimEnd();
+                if (!line ||
+                    line.startsWith(":") ||
+                    line.startsWith("event:") ||
+                    line.startsWith("id:"))
                     continue;
-                const oldState = emailStates[acctId];
-                if (newEmailState === oldState)
+                if (!line.startsWith("data:"))
                     continue;
-                if (oldState != null) {
-                    log(`state change [${acctId.slice(0, 8)}]: ${oldState} → ${newEmailState}`);
-                    try {
-                        const emails = await fetchNewEmails(token, acctId, oldState, config.inboxIds);
-                        const fresh = emails.filter((em) => {
-                            if (wasRecentlyProcessed(em.id)) {
-                                log(`dedup: skipping already-processed email ${em.id.slice(0, 8)}`);
-                                return false;
-                            }
-                            return true;
-                        });
-                        for (const em of fresh) {
-                            markProcessed(em.id);
-                            await notify(em, {
-                                accountId: acctId,
-                                token,
-                                pipelineRules: config.pipelineRules,
-                                registry: config.registry,
-                                runtimeConfig: config.runtimeConfig,
-                                notifyChannel: config.notifyChannel,
-                                notifyTarget: config.notifyTarget,
-                            });
-                        }
-                        await markAsRead(token, acctId, fresh.map((em) => em.id));
-                        pruneDedup();
+                let data;
+                try {
+                    data = JSON.parse(line.slice(5).trim());
+                }
+                catch {
+                    continue;
+                }
+                const changed = data["changed"] ?? {};
+                for (const accountId of config.accountIds) {
+                    const newState = changed[accountId]?.["Email"];
+                    if (!newState || newState === emailStates[accountId])
+                        continue;
+                    const oldState = emailStates[accountId];
+                    if (oldState) {
+                        await reconcile(accountId, oldState);
                     }
-                    catch (e) {
-                        log(`error fetching changes for ${acctId.slice(0, 8)}: ${e}`);
+                    else {
+                        log(`initial state [${accountId.slice(0, 8)}]: ${newState}`);
+                        emailStates[accountId] = newState;
+                        saveState(state);
                     }
                 }
-                else {
-                    log(`initial state [${acctId.slice(0, 8)}]: ${newEmailState}`);
-                }
-                emailStates[acctId] = newEmailState;
-                stateChanged = true;
-            }
-            if (stateChanged) {
-                state.EmailStates = emailStates;
-                saveState(state);
             }
         }
+    }
+    finally {
+        await reader.cancel().catch(() => { });
     }
 }

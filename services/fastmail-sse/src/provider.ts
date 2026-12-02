@@ -165,7 +165,7 @@ export class FastmailProviderClient implements MailProviderClient {
     envelope: MailEnvelope,
   ): Promise<ParsedMail> {
     const rawBytes = await this.downloadMessageBlob(envelope);
-    return simpleParser(rawBytes);
+    return simpleParser(rawBytes, { skipImageLinks: true });
   }
 
   private async downloadMessageBlob(

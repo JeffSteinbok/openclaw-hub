@@ -36,12 +36,46 @@ describe("fetchNewEmails", () => {
     expect(calls.filter(([m]) => m === "Email/get")).toHaveLength(2);
   });
 
-  it("signals a resync when the server cannot calculate changes", async () => {
-    stubJmap(() => ["error", { type: "cannotCalculateChanges" }]);
-    await expect(fetchNewEmails("t", "acct", "old", ["inbox"])).resolves.toEqual({
-      emails: [],
-      newState: null,
+  it.each(["cannotCalculateChanges", "invalidArguments"])(
+    "resyncs on %s and drains changes since the mailbox snapshot",
+    async (error) => {
+      const calls = stubJmap((method, args) => {
+        if (method === "Email/changes") {
+          if (args["sinceState"] === "old") {
+            return [method, { created: ["partial"], newState: "expired", hasMoreChanges: true }];
+          }
+          return args["sinceState"] === "expired"
+            ? ["error", { type: error }]
+            : [method, { created: ["arrived"], newState: "current", hasMoreChanges: false }];
+        }
+        if (method === "Email/query") {
+          return [method, { queryState: "stable", ids: args["position"] === 0 ? ["from-inbox"] : [] }];
+        }
+        const ids = args["ids"] as string[];
+        return [method, { state: "snapshot", list: ids.map((id) => ({ id, mailboxIds: { inbox: true } })) }];
+      });
+
+      const result = await fetchNewEmails("t", "acct", "old", ["inbox"]);
+      expect(result.newState).toBe("current");
+      expect(result.emails.map((email) => email.id)).toEqual(["partial", "from-inbox", "arrived"]);
+      expect(calls.filter(([method]) => method === "Email/query").map(([, args]) => args["position"]))
+        .toEqual([0, 1]);
+    },
+  );
+
+  it("drains more than twenty change pages without waiting for another push", async () => {
+    stubJmap((method, args) => {
+      if (method === "Email/changes") {
+        const page = Number(args["sinceState"]);
+        return [method, { created: [`e${page}`], newState: String(page + 1), hasMoreChanges: page < 21 }];
+      }
+      return [method, { list: (args["ids"] as string[]).map((id) => ({ id, mailboxIds: { inbox: true } })) }];
     });
+
+    const result = await fetchNewEmails("t", "acct", "0", ["inbox"]);
+    expect(result.newState).toBe("22");
+    expect(result.emails).toHaveLength(22);
+    expect(result.emails.at(-1)?.id).toBe("e21");
   });
 
   it("throws on other JMAP method errors instead of reporting no mail", async () => {

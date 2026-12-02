@@ -73,25 +73,57 @@ export async function getJmapSession(
 // ── Fetch new emails ─────────────────────────────────────────
 
 const GET_BATCH_SIZE = 50;
-const MAX_CHANGE_PAGES = 20;
+const QUERY_PAGE_SIZE = 100;
 
 export interface NewEmailsResult {
   emails: JmapEmail[];
-  /**
-   * Server state after the returned changes, or null when the server can no
-   * longer calculate changes from `oldState` (the caller should resync).
-   */
-  newState: string | null;
+  newState: string;
 }
 
 function methodArgs(
   response: JmapResponse,
   label: string,
-): Record<string, unknown> | null {
+): Record<string, unknown> {
   const [name, args] = response.methodResponses[0];
-  if (name !== "error") return args;
-  if (args["type"] === "cannotCalculateChanges") return null;
-  throw new Error(`JMAP ${label} error: ${String(args["type"] ?? "unknown")}`);
+  if (name === label) return args;
+  throw new Error(`JMAP ${label} error: ${String(args["type"] ?? name)}`);
+}
+
+function emailState(value: unknown): string {
+  if (typeof value !== "string" || !value) throw new Error("Missing JMAP Email state");
+  return value;
+}
+
+async function resyncEmails(
+  token: string,
+  accountId: string,
+  inboxIds: string[],
+): Promise<{ ids: string[]; state: string }> {
+  // Capture the Email state before listing. Changes during the scan will be
+  // replayed from this checkpoint, even if the SSE push arrived earlier.
+  const snapshot = await jmap(token, [["Email/get", { accountId, ids: [] }, "snapshot"]]);
+  const state = emailState(methodArgs(snapshot, "Email/get")["state"]);
+  const ids = new Set<string>();
+  for (const inMailbox of inboxIds) {
+    let position = 0;
+    let queryState: string | undefined;
+    while (true) {
+      const response = await jmap(token, [
+        ["Email/query", { accountId, filter: { inMailbox }, position, limit: QUERY_PAGE_SIZE }, "query"],
+      ]);
+      const page = methodArgs(response, "Email/query");
+      const currentState = emailState(page["queryState"]);
+      if (queryState !== undefined && queryState !== currentState) {
+        throw new Error("Mailbox changed during full JMAP resync");
+      }
+      queryState = currentState;
+      const batch = page["ids"] as string[];
+      if (batch.length === 0) break;
+      batch.forEach((id) => ids.add(id));
+      position += batch.length;
+    }
+  }
+  return { ids: [...ids], state };
 }
 
 export async function fetchNewEmails(
@@ -100,34 +132,41 @@ export async function fetchNewEmails(
   oldState: string,
   inboxIds: string[],
 ): Promise<NewEmailsResult> {
-  const created: string[] = [];
+  const created = new Set<string>();
   let sinceState = oldState;
-  for (let page = 0; page < MAX_CHANGE_PAGES; page++) {
+  let resynced = false;
+  while (true) {
     const result = await jmap(token, [
-      [
-        "Email/changes",
-        { accountId, sinceState },
-        "changes",
-      ],
+      ["Email/changes", { accountId, sinceState }, "changes"],
     ]);
-    const changes = methodArgs(result, "Email/changes");
-    if (changes === null) {
-      log(`warn: cannot calculate changes for ${accountId.slice(0, 8)} since ${oldState}; resyncing`);
-      return { emails: [], newState: null };
+    const [name, args] = result.methodResponses[0];
+    if (name === "error" && ["cannotCalculateChanges", "invalidArguments"].includes(String(args["type"])) && !resynced) {
+      log(`warn: cannot use Email state for ${accountId.slice(0, 8)}; resyncing monitored mailboxes`);
+      const snapshot = await resyncEmails(token, accountId, inboxIds);
+      snapshot.ids.forEach((id) => created.add(id));
+      sinceState = snapshot.state;
+      resynced = true;
+      continue;
     }
-    created.push(...((changes["created"] as string[]) ?? []));
-    sinceState = changes["newState"] as string;
+    const changes = methodArgs(result, "Email/changes");
+    ((changes["created"] as string[]) ?? []).forEach((id) => created.add(id));
+    const nextState = emailState(changes["newState"]);
+    if (changes["hasMoreChanges"] && nextState === sinceState) {
+      throw new Error("JMAP changes cursor did not advance");
+    }
+    sinceState = nextState;
     if (!changes["hasMoreChanges"]) break;
   }
 
+  const ids = [...created];
   const emails: JmapEmail[] = [];
-  for (let i = 0; i < created.length; i += GET_BATCH_SIZE) {
+  for (let i = 0; i < ids.length; i += GET_BATCH_SIZE) {
     const getResult = await jmap(token, [
       [
         "Email/get",
         {
           accountId,
-          ids: created.slice(i, i + GET_BATCH_SIZE),
+          ids: ids.slice(i, i + GET_BATCH_SIZE),
           properties: [...EMAIL_PROPS, "mailboxIds"],
           bodyProperties: ["partId", "type"],
           fetchTextBodyValues: true,
@@ -138,7 +177,7 @@ export async function fetchNewEmails(
       ],
     ]);
     const got = methodArgs(getResult, "Email/get");
-    emails.push(...(((got?.["list"]) as JmapEmail[]) ?? []));
+    emails.push(...((got["list"] as JmapEmail[]) ?? []));
   }
 
   const monitored = new Set(inboxIds);
@@ -172,10 +211,12 @@ export async function markAsRead(
     updates[eid] = { "keywords/$seen": true };
   }
   try {
-    await jmap(token, [
+    const response = await jmap(token, [
       ["Email/set", { accountId, update: updates }, "mark"],
     ]);
-    log(`marked ${emailIds.length} email(s) as read`);
+    const result = methodArgs(response, "Email/set");
+    const updated = Object.keys((result["updated"] as object | null) ?? {}).length;
+    log(`marked ${updated} of ${emailIds.length} email(s) as read`);
   } catch (e) {
     log(`warn: failed to mark as read: ${e}`);
   }

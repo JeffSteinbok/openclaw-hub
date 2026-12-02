@@ -1,6 +1,7 @@
 /**
  * FastmailProviderClient — implements MailProviderClient for Fastmail JMAP.
  */
+import { type Attachment } from "mailparser";
 import type { AttachmentMeta, MailEnvelope, MailProviderClient } from "carapace-mail-runtime";
 export declare class FastmailProviderClient implements MailProviderClient {
     private token;
@@ -19,3 +20,9 @@ export declare class FastmailProviderClient implements MailProviderClient {
     private getDownloadUrlTemplate;
     private extractHtmlBody;
 }
+/**
+ * A safe, unique filename for an attachment. Names come from the sender, so
+ * any path is stripped; nameless inline parts are named after their cid with
+ * an extension from their content type.
+ */
+export declare function attachmentFilename(att: Attachment, contentId: string | null, usedNames: Set<string>): string | null;

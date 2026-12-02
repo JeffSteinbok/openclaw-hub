@@ -2,7 +2,7 @@
  * FastmailProviderClient — implements MailProviderClient for Fastmail JMAP.
  */
 import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { simpleParser } from "mailparser";
 import { jmap, getJmapSession } from "./jmap.js";
 import { getEmailBodyText, getEmailBodyHtml } from "./email.js";
@@ -68,9 +68,10 @@ export class FastmailProviderClient {
     async listAttachments(envelope) {
         const parsed = await this.loadMimeMessage(envelope);
         const attachments = [];
+        const usedNames = new Set();
         for (const att of parsed.attachments ?? []) {
             const contentId = att.contentId?.replace(/^<|>$/g, "") || null;
-            const filename = att.filename || (contentId ? `${contentId}.bin` : undefined);
+            const filename = attachmentFilename(att, contentId, usedNames);
             if (!filename)
                 continue;
             attachments.push({
@@ -97,9 +98,10 @@ export class FastmailProviderClient {
                 saved.push("body.html");
             }
         }
+        const usedNames = new Set(saved);
         for (const att of parsed.attachments ?? []) {
             const contentId = att.contentId?.replace(/^<|>$/g, "") || null;
-            const filename = att.filename || (contentId ? `${contentId}.bin` : undefined);
+            const filename = attachmentFilename(att, contentId, usedNames);
             if (!filename)
                 continue;
             const isInline = att.contentDisposition === "inline" || !!contentId;
@@ -120,7 +122,7 @@ export class FastmailProviderClient {
     // ── Private helpers ──────────────────────────────────────────
     async loadMimeMessage(envelope) {
         const rawBytes = await this.downloadMessageBlob(envelope);
-        return simpleParser(rawBytes);
+        return simpleParser(rawBytes, { skipImageLinks: true });
     }
     async downloadMessageBlob(envelope) {
         let blobId = envelope.raw?.["blobId"];
@@ -175,4 +177,28 @@ export class FastmailProviderClient {
     extractHtmlBody(parsed) {
         return (typeof parsed.html === "string" ? parsed.html : "") || "";
     }
+}
+/**
+ * A safe, unique filename for an attachment. Names come from the sender, so
+ * any path is stripped; nameless inline parts are named after their cid with
+ * an extension from their content type.
+ */
+export function attachmentFilename(att, contentId, usedNames) {
+    const raw = att.filename || (contentId ? `${contentId}${inferExtension(att.contentType)}` : "");
+    const name = basename(raw.replace(/\\/g, "/"));
+    if (!name || name === "." || name === "..")
+        return null;
+    let unique = name;
+    for (let n = 1; usedNames.has(unique); n++)
+        unique = `${n}-${name}`;
+    usedNames.add(unique);
+    return unique;
+}
+function inferExtension(contentType) {
+    const subtype = (contentType ?? "").toLowerCase().split(";", 1)[0].split("/")[1] ?? "";
+    if (subtype === "jpeg")
+        return ".jpg";
+    if (["png", "gif", "webp"].includes(subtype))
+        return `.${subtype}`;
+    return ".bin";
 }

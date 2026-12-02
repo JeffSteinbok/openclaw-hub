@@ -30,6 +30,7 @@ export function deliver(
     } else {
       log(`error: delivery failed: ${err.message ?? e}`);
     }
+    throw e;
   }
 }
 
@@ -58,6 +59,7 @@ export function handoffToAgent(agent: string, message: string, sessionKey?: stri
     } else {
       log(`error: agent handoff failed: ${err.message ?? e}`);
     }
+    throw e;
   }
 }
 

@@ -9,6 +9,8 @@ export declare const RECONNECT_DELAY = 10;
 export declare const EMAIL_PROPS: string[];
 export interface AccountConfig {
     label: string;
+    /** Mark processed inbox mail as read. Off by default so a person's own inbox is left alone. */
+    mark_read?: boolean;
     [key: string]: unknown;
 }
 export interface RuntimeConfig {
