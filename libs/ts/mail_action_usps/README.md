@@ -150,3 +150,8 @@ For internals — module layout, agent boundaries, the two-phase rule system, vi
 | ⚡ | [FastMail SSE](../../../services/fastmail-sse/README.md) | Email source that feeds digests into the mail runtime |
 | 📧 | [`usps-mail` plugin](../../../plugins/usps-mail/README.md) | Interactive tool surface for manual USPS processing |
 | 📖 | [Custom rules guide](docs/custom-rules.md) | Full guide to writing USPS classification rules |
+
+
+## Optional pre-delivery policy
+
+Set `decision_policy_module` in the action parameters to an absolute path to a trusted local module exporting an async `decideMailpieces(pieces, context)` function. It receives copies of successfully analyzed pieces after legacy rules, plus the digest date and routing config path. Return one entry per piece with optional `importance` and `recipient` fields. Importance can only increase. A recipient must be a configured route key with a nonblank target. Use an undefined entry or omit a field to keep the legacy value. An unavailable module or rejected evaluation leaves legacy routing in effect. Policies should bound external calls so a slow provider cannot indefinitely hold delivery.

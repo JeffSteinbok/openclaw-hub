@@ -199,6 +199,78 @@ describe("processUspsDigestAction", () => {
   }
   const params = { workspace_agent: "ws", memory_agent: "mem", vision_agent: "mail", agent: "main" };
 
+  it("uses the pre-delivery verdict to send to the new route and keeps legacy routing on abstention", async () => {
+    const dir = makeFolder(digestHtml(2, []), {
+      "1025359682-062.jpg": JPEG,
+      "1025359682-063.jpg": JPEG,
+    });
+    writeConfig("household-target");
+    const configFile = join(workspace("ws"), "usps-mail", "config.json");
+    writeFileSync(configFile, JSON.stringify({
+      routing: {
+        nicole: { channel: "discord", target: "nicole-target", addressee_patterns: ["Nicole"] },
+        default: { channel: "discord", target: "household-target" },
+      },
+    }));
+    const policy = join(dir, "policy.mjs");
+    writeFileSync(policy, `
+      export async function decideMailpieces(pieces) {
+        if (pieces[0].importance !== "medium") throw new Error("unexpected legacy level");
+        return [{ importance: "urgent", recipient: "nicole" }, undefined];
+      }
+    `);
+    h.execFileSync.mockReturnValue("");
+    const results = await processUspsDigestAction(ctx(dir), {
+      ...params,
+      decision_policy_module: policy,
+      analysis: [
+        { sender: "Example Bank", addressee: "N. Example", importance: "medium" },
+        { sender: "Local utility", addressee: "Current Resident", importance: "high" },
+      ],
+    });
+    const sends = h.execFileSync.mock.calls.map(([, args]) => args);
+    expect(sends).toEqual([
+      expect.arrayContaining(["nicole-target", expect.stringContaining("[URGENT] Example Bank")]),
+      expect.arrayContaining(["household-target", expect.stringContaining("[HIGH] Local utility")]),
+    ]);
+    const handoff = results.find((result) => result.kind === "agent_handoff");
+    expect(handoff?.payload.message).toContain('"pre_delivery_decisions": true');
+    expect(handoff?.payload.message).toContain('"addressee": "N. Example"');
+  });
+
+  it("preserves legacy alerts when a policy rejects or requests a demotion and invalid route", async () => {
+    const dir = makeFolder(digestHtml(1, []), { "1025359682-062.jpg": JPEG });
+    writeFileSync(join(dir, "reject.mjs"), `
+      export async function decideMailpieces() { throw new Error("timeout"); }
+    `);
+    writeFileSync(join(dir, "demote.mjs"), `
+      export async function decideMailpieces() { return [{ importance: "low", recipient: "empty" }]; }
+    `);
+    writeConfig("household-target");
+    writeFileSync(join(workspace("ws"), "usps-mail", "config.json"), JSON.stringify({
+      routing: {
+        default: { target: "household-target" },
+        empty: { target: " " },
+      },
+    }));
+    h.execFileSync.mockReturnValue("");
+    const args = {
+      ...params,
+      analysis: [{ sender: "Health Insurer", importance: "high", addressee: "Current Resident" }],
+    };
+    await processUspsDigestAction(ctx(dir), args);
+    const legacy = h.execFileSync.mock.calls.slice();
+    expect(legacy).toEqual([[
+      "openclaw", expect.arrayContaining(["household-target", expect.stringContaining("[HIGH] Health Insurer")]),
+      expect.anything(),
+    ]]);
+    for (const policy of ["reject.mjs", "demote.mjs"]) {
+      h.execFileSync.mockClear();
+      await processUspsDigestAction(ctx(dir), { ...args, decision_policy_module: join(dir, policy) });
+      expect(h.execFileSync.mock.calls).toEqual(legacy);
+    }
+  });
+
   it("tells Jeff and skips the handoff when no scans were analyzed", async () => {
     const dir = makeFolder(digestHtml(2, ["1025359682-062.jpg"]));
     const results = await processUspsDigestAction(ctx(dir), params);

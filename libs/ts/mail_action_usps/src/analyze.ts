@@ -14,7 +14,7 @@ import {
 } from "node:fs";
 import { extname, join, basename, relative } from "node:path";
 
-import { getWorkspaceRoot } from "./paths.js";
+import { getConfigFile, getWorkspaceRoot } from "./paths.js";
 import { parseDigestHtml, SCAN_IMAGE_RE } from "./parse-digest.js";
 import { analyzeViaAgent, validateAnalysis } from "./vision.js";
 import { applyRules, loadRules } from "./rules.js";
@@ -123,6 +123,14 @@ export function listScanImages(folder: string, cids: string[] = []): string[] {
   return images;
 }
 
+const IMPORTANCE_ORDER = ["junk", "low", "medium", "high", "urgent"];
+
+export type MailpieceVerdict = { importance?: string; recipient?: string };
+export type DecideMailpieces = (
+  pieces: ReadonlyArray<Readonly<Record<string, unknown>>>,
+  context: { date: string; configFile: string },
+) => Promise<ReadonlyArray<MailpieceVerdict | undefined>>;
+
 export interface ProcessDigestOptions {
   folder: string;
   analysis?: Array<Record<string, unknown>>;
@@ -135,6 +143,7 @@ export interface ProcessDigestOptions {
   sendNotifications?: boolean;
   updateWorkflowState?: boolean;
   workspaceAgent?: string;
+  decideMailpieces?: DecideMailpieces;
   memoryAgent?: string;
   visionAgent?: string;
   /** Fallback notification channel when routing config has no default. */
@@ -161,6 +170,7 @@ export async function processDigest(
     sendNotifications = true,
     updateWorkflowState = true,
     workspaceAgent,
+    decideMailpieces,
     memoryAgent,
     visionAgent,
     defaultChannel,
@@ -281,6 +291,36 @@ export async function processDigest(
     };
   }
 
+  const recipients = new Map<Record<string, unknown>, string>();
+  if (decideMailpieces) {
+    const eligible = Object.values(items).filter((item) =>
+      !item.vision_error && item.vision_backend !== "skip"
+    );
+    if (eligible.length > 0) {
+      try {
+        const verdicts = await decideMailpieces(eligible.map((item) => ({ ...item })), {
+          date: dateStr,
+          configFile: getConfigFile(workspaceAgent),
+        });
+        if (verdicts.length === eligible.length) {
+          for (const [index, item] of eligible.entries()) {
+            const verdict = verdicts[index];
+            if (!verdict) continue;
+            const legacyRank = IMPORTANCE_ORDER.findIndex((value) => value === item.importance);
+            const verdictRank = IMPORTANCE_ORDER.findIndex((value) => value === verdict.importance);
+            if (verdictRank > legacyRank) {
+              item.importance = verdict.importance;
+            }
+            if (typeof verdict.recipient === "string") recipients.set(item, verdict.recipient);
+          }
+        }
+      } catch {
+        // The optional policy is unavailable. Deliver using the existing rule and name routing.
+        process.stderr.write("USPS mailpiece decision policy unavailable\n");
+      }
+    }
+  }
+
   // Persist analysis
   if (persistAnalysis) {
     saveToAnalysis(dateStr, items, workspaceAgent);
@@ -299,7 +339,7 @@ export async function processDigest(
   const notificationPlan = buildNotificationPlan(
     dateStr,
     Object.values(items),
-    { workspaceAgent, defaultChannel, defaultTarget },
+    { workspaceAgent, defaultChannel, defaultTarget, recipients },
   );
   let notifications: NotificationEntry[] = [];
   if (sendNotifications) {
@@ -308,6 +348,7 @@ export async function processDigest(
       workspaceAgent,
       defaultChannel,
       defaultTarget,
+      recipients,
     });
   }
 
@@ -333,6 +374,7 @@ export async function processDigest(
     images_analyzed: analyzedCount,
     vision_failures: visionFailures,
     importance_breakdown: impCounts,
+    pre_delivery_decisions: !!decideMailpieces,
     structured_items: Object.entries(items).map(([fname, info]) => ({
       image: fname,
       ...info,

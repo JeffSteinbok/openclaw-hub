@@ -108,6 +108,7 @@ export function buildNotificationPlan(
   items: Array<Record<string, unknown>>,
   options?: {
     config?: Record<string, unknown>;
+    recipients?: ReadonlyMap<Record<string, unknown>, string>;
     workspaceAgent?: string;
     /** Fallback notification channel when routing config has no default. */
     defaultChannel?: string;
@@ -137,7 +138,11 @@ export function buildNotificationPlan(
   // Bucket items by recipient
   const buckets: Record<string, Array<Record<string, unknown>>> = {};
   for (const item of items) {
-    const key = classifyRecipient(item.addressee as string, routing);
+    const recipient = opts.recipients?.get(item);
+    const target = recipient && Object.hasOwn(routing, recipient) ? routing[recipient]?.target : undefined;
+    const key = recipient && typeof target === "string" && target.trim()
+      ? recipient
+      : classifyRecipient(item.addressee as string, routing);
     if (!buckets[key]) buckets[key] = [];
     buckets[key].push(item);
   }
@@ -203,7 +208,7 @@ export function buildNotificationPlan(
 export function routeAndNotify(
   dateStr: string,
   items: Array<Record<string, unknown>>,
-  options?: { dryRun?: boolean; workspaceAgent?: string; defaultChannel?: string; defaultTarget?: string },
+  options?: { dryRun?: boolean; workspaceAgent?: string; defaultChannel?: string; defaultTarget?: string; recipients?: ReadonlyMap<Record<string, unknown>, string> },
 ): NotificationEntry[] {
   const opts = options ?? {};
   if (!opts.workspaceAgent) {
@@ -213,6 +218,7 @@ export function routeAndNotify(
     workspaceAgent: opts.workspaceAgent,
     defaultChannel: opts.defaultChannel,
     defaultTarget: opts.defaultTarget,
+    recipients: opts.recipients,
   });
   const results: NotificationEntry[] = [];
   for (const entry of plan) {

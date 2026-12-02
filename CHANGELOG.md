@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add an optional pre-delivery decision policy to the USPS mail action, with legacy importance and routing as fallback.
+
 - MCP bridge records completed tool outcomes for connection auditing.
 
 ## 2026-11-30

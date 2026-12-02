@@ -211,3 +211,8 @@ This package sits below both the service and plugin layers because USPS processi
 - Separate from provider-specific mail ingestion
 
 FastMail and the plugin stay thin adapters around this core.
+
+
+The mail action can load a trusted local decision policy after vision and legacy rules.
+It applies returned importance and route keys before memory and notification planning.
+The notification plan and sender share the same per-piece route overrides.
