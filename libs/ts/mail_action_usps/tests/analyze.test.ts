@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -44,8 +44,12 @@ function makeFolder(html: string, files: Record<string, Buffer> = {}): string {
   return dir;
 }
 
+function workspace(agent: string) {
+  return join(h.home, "workspaces", agent);
+}
+
 function writeConfig(target: string) {
-  const dir = join(h.home, ".openclaw", "agents", "ws", "workspace", "usps-mail");
+  const dir = join(workspace("ws"), "usps-mail");
   mkdirSync(dir, { recursive: true });
   writeFileSync(
     join(dir, "config.json"),
@@ -54,9 +58,9 @@ function writeConfig(target: string) {
 }
 
 const stateFile = () =>
-  join(h.home, ".openclaw", "agents", "ws", "workspace", "memory", "usps_state.json");
+  join(workspace("ws"), "memory", "usps_state.json");
 const memoryFile = () =>
-  join(h.home, ".openclaw", "agents", "mem", "workspace", "memory", "mail", "mail_memory_2024-01.md");
+  join(workspace("mem"), "memory", "mail", "mail_memory_2024-01.md");
 
 const baseOpts = {
   workspaceAgent: "ws",
@@ -67,9 +71,22 @@ const baseOpts = {
 
 beforeEach(() => {
   h.home = mkdtempSync(join(tmpdir(), "usps-home-"));
+  const configPath = join(h.home, "openclaw.json");
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+  vi.stubEnv("OPENCLAW_STATE_DIR", join(h.home, ".openclaw"));
+  writeFileSync(configPath, JSON.stringify({
+    agents: {
+      entries: {
+        ws: { workspace: workspace("ws") },
+        mem: { workspace: workspace("mem") },
+      },
+    },
+  }));
   h.analyzeViaAgent.mockReset();
   h.execFileSync.mockReset();
 });
+
+afterEach(() => vi.unstubAllEnvs());
 
 describe("listScanImages", () => {
   it("keeps USPS scans and cid-named images, drops ads", () => {
