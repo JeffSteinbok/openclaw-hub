@@ -76,3 +76,19 @@ jobs:
             fi
           done
           [ "$failed" -eq 0 ]
+
+  mapkit:
+    name: Build and test MapKit
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: mcp/mapkit
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Build Swift package
+        run: swift build
+
+      - name: Test Swift package
+        run: swift test
