@@ -84,6 +84,16 @@ export function parseAuthResults(raw: string | null | undefined): AuthResults | 
   return { dkim, spf, dmarc, raw: text };
 }
 
+/** Fastmail's MX hosts stamp their verdicts with this authserv-id. */
+const TRUSTED_AUTHSERV_ID = /(^|\.)messagingengine\.com$/i;
+
+/** Use only the first Authentication-Results field and require a Fastmail authserv-id. */
+export function trustedAuthResults(headers: string[] | null | undefined): string | undefined {
+  const header = headers?.[0]?.trim();
+  const authservId = header?.match(/^([^;\s]+)(?:\s+\d+)?\s*;/)?.[1];
+  return authservId && TRUSTED_AUTHSERV_ID.test(authservId) ? header : undefined;
+}
+
 // ── Envelope conversion ──────────────────────────────────────
 
 export function emailToEnvelope(
@@ -102,7 +112,8 @@ export function emailToEnvelope(
   const rawSubject = (email["subject"] as string) ?? "(no subject)";
 
   // JMAP returns header pseudo-properties with the key matching the property name
-  const authHeader = email["header:Authentication-Results:asText"] as string | undefined;
+  const authHeaders = email["header:Authentication-Results:asText:all"] as string[] | undefined;
+  const authHeader = trustedAuthResults(authHeaders);
   const authResults = parseAuthResults(authHeader);
 
   // Collect to/cc as formatted address strings for reply-all support

@@ -15,4 +15,6 @@ export declare function getEmailBodyHtml(email: Record<string, unknown>): string
  *     dmarc=pass
  */
 export declare function parseAuthResults(raw: string | null | undefined): AuthResults | undefined;
+/** Use only the first Authentication-Results field and require a Fastmail authserv-id. */
+export declare function trustedAuthResults(headers: string[] | null | undefined): string | undefined;
 export declare function emailToEnvelope(email: JmapEmail | Record<string, unknown>, accountId: string): MailEnvelope;

@@ -20,30 +20,7 @@ const PIPELINE_WORKSPACE = join(
   ".openclaw/services/mail-runtime",
 );
 
-// Dedup window: skip emails we've already processed within this TTL (ms).
-const DEDUP_TTL_MS = 60_000;
-const recentlyProcessed = new Map<string, number>();
-
-function markProcessed(emailId: string): void {
-  recentlyProcessed.set(emailId, Date.now());
-}
-
-function wasRecentlyProcessed(emailId: string): boolean {
-  const ts = recentlyProcessed.get(emailId);
-  if (ts == null) return false;
-  if (Date.now() - ts > DEDUP_TTL_MS) {
-    recentlyProcessed.delete(emailId);
-    return false;
-  }
-  return true;
-}
-
-function pruneDedup(): void {
-  const now = Date.now();
-  for (const [id, ts] of recentlyProcessed) {
-    if (now - ts > DEDUP_TTL_MS) recentlyProcessed.delete(id);
-  }
-}
+const MAX_DELIVERY_ATTEMPTS = 3;
 
 // ── Notify (process single email) ────────────────────────────
 
@@ -68,7 +45,12 @@ async function notify(
     provider,
     {
       workspace: PIPELINE_WORKSPACE,
-      logger: log,
+      logger: (message) => {
+        // The pinned runtime reports caught action, body and attachment errors
+        // through this callback. Turn them back into delivery failures.
+        if (message.startsWith("error in mail action ")) throw new Error(message);
+        log(message);
+      },
       config: options.runtimeConfig,
     },
   );
@@ -94,7 +76,54 @@ export async function stream(
   },
 ): Promise<void> {
   const state: SseState = loadState();
-  const emailStates: Record<string, string> = state.EmailStates ?? {};
+  const emailStates = state.EmailStates ??= {};
+  const deliveredIds = state.DeliveredEmailIds ??= {};
+  const accounts = config.runtimeConfig["accounts"] as Record<string, AccountConfig> | undefined;
+
+  async function reconcile(accountId: string, oldState: string): Promise<void> {
+    const result = await fetchNewEmails(token, accountId, oldState, config.inboxIds);
+    const delivered = deliveredIds[accountId] ??= [];
+    const seen = new Set(delivered);
+    const failures = Object.assign(
+      Object.create(null) as Record<string, number>,
+      state.FailedEmailAttempts?.[accountId],
+    );
+    const handled: string[] = [];
+    try {
+      for (const email of result.emails) {
+        const attempts = failures[email.id] ?? 0;
+        if (seen.has(email.id) || attempts >= MAX_DELIVERY_ATTEMPTS) continue;
+        try {
+          await notify(email, { ...config, accountId, token });
+        } catch (error) {
+          const attempt = failures[email.id] = attempts + 1;
+          (state.FailedEmailAttempts ??= {})[accountId] = failures;
+          saveState(state);
+          log(`mail delivery failed for ${accountId}/${email.id} (attempt ${attempt}/${MAX_DELIVERY_ATTEMPTS}): ${error}`);
+          if (attempt < MAX_DELIVERY_ATTEMPTS) throw error;
+          log(`mail delivery retries exhausted for ${accountId}/${email.id}; advancing without delivery`);
+          continue;
+        }
+        if (attempts > 0 && state.FailedEmailAttempts) {
+          delete failures[email.id];
+          if (Object.keys(failures).length) state.FailedEmailAttempts[accountId] = failures;
+          else delete state.FailedEmailAttempts[accountId];
+          if (!Object.keys(state.FailedEmailAttempts).length) delete state.FailedEmailAttempts;
+        }
+        seen.add(email.id);
+        delivered.push(email.id);
+        handled.push(email.id);
+        // Persist before advancing the cursor so a retry can skip prior deliveries.
+        saveState(state);
+      }
+    } finally {
+      if (handled.length && accounts?.[accountId]?.mark_read === true) {
+        await markAsRead(token, accountId, handled);
+      }
+    }
+    emailStates[accountId] = result.newState;
+    saveState(state);
+  }
 
   // Seed missing accounts from legacy single-account state
   for (const acctId of config.accountIds) {
@@ -124,95 +153,57 @@ export async function stream(
   const decoder = new TextDecoder();
   let buffer = "";
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
+  try {
+    // Reconnects must retry a saved cursor even if the mailbox sends no new push.
+    for (const accountId of config.accountIds) {
+      const oldState = emailStates[accountId];
+      if (oldState) await reconcile(accountId, oldState);
+    }
 
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split("\n");
-    buffer = lines.pop() ?? "";
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
 
-    for (const rawLine of lines) {
-      const line = rawLine.trimEnd();
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
 
-      if (
-        !line ||
-        line.startsWith(":") ||
-        line.startsWith("event:") ||
-        line.startsWith("id:")
-      )
-        continue;
-      if (!line.startsWith("data:")) continue;
+      for (const rawLine of lines) {
+        const line = rawLine.trimEnd();
 
-      let data: Record<string, unknown>;
-      try {
-        data = JSON.parse(line.slice(5).trim()) as Record<string, unknown>;
-      } catch {
-        continue;
-      }
+        if (
+          !line ||
+          line.startsWith(":") ||
+          line.startsWith("event:") ||
+          line.startsWith("id:")
+        )
+          continue;
+        if (!line.startsWith("data:")) continue;
 
-      const changed = (data["changed"] as Record<string, Record<string, string>>) ?? {};
-      let stateChanged = false;
-
-      for (const acctId of config.accountIds) {
-        const acctChanged = changed[acctId] ?? {};
-        const newEmailState = acctChanged["Email"];
-        if (!newEmailState) continue;
-
-        const oldState = emailStates[acctId];
-        if (newEmailState === oldState) continue;
-
-        if (oldState != null) {
-          log(
-            `state change [${acctId.slice(0, 8)}]: ${oldState} → ${newEmailState}`,
-          );
-          try {
-            const emails = await fetchNewEmails(
-              token,
-              acctId,
-              oldState,
-              config.inboxIds,
-            );
-            const fresh = emails.filter((em) => {
-              if (wasRecentlyProcessed(em.id)) {
-                log(`dedup: skipping already-processed email ${em.id.slice(0, 8)}`);
-                return false;
-              }
-              return true;
-            });
-            for (const em of fresh) {
-              markProcessed(em.id);
-              await notify(em as Record<string, unknown>, {
-                accountId: acctId,
-                token,
-                pipelineRules: config.pipelineRules,
-                registry: config.registry,
-                runtimeConfig: config.runtimeConfig,
-                notifyChannel: config.notifyChannel,
-                notifyTarget: config.notifyTarget,
-              });
-            }
-            await markAsRead(
-              token,
-              acctId,
-              fresh.map((em) => em.id),
-            );
-            pruneDedup();
-          } catch (e) {
-            log(`error fetching changes for ${acctId.slice(0, 8)}: ${e}`);
-          }
-        } else {
-          log(`initial state [${acctId.slice(0, 8)}]: ${newEmailState}`);
+        let data: Record<string, unknown>;
+        try {
+          data = JSON.parse(line.slice(5).trim()) as Record<string, unknown>;
+        } catch {
+          continue;
         }
 
-        emailStates[acctId] = newEmailState;
-        stateChanged = true;
-      }
+        const changed = (data["changed"] as Record<string, Record<string, string>>) ?? {};
+        for (const accountId of config.accountIds) {
+          const newState = changed[accountId]?.["Email"];
+          if (!newState || newState === emailStates[accountId]) continue;
 
-      if (stateChanged) {
-        state.EmailStates = emailStates;
-        saveState(state);
+          const oldState = emailStates[accountId];
+          if (oldState) {
+            await reconcile(accountId, oldState);
+          } else {
+            log(`initial state [${accountId.slice(0, 8)}]: ${newState}`);
+            emailStates[accountId] = newState;
+            saveState(state);
+          }
+        }
       }
     }
+  } finally {
+    await reader.cancel().catch(() => {});
   }
 }

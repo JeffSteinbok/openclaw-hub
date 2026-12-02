@@ -21,7 +21,7 @@ export const EMAIL_PROPS = [
     "htmlBody",
     "bodyValues",
     "blobId",
-    "header:Authentication-Results:asText",
+    "header:Authentication-Results:asText:all",
 ];
 // ── Helpers ──────────────────────────────────────────────────
 export function log(msg) {
