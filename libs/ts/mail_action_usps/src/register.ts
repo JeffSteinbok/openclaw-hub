@@ -8,7 +8,9 @@ import type {
   ActionResult,
 } from "carapace-mail-runtime";
 
-import { processDigest } from "./analyze.js";
+import { isAbsolute } from "node:path";
+import { pathToFileURL } from "node:url";
+import { processDigest, type DecideMailpieces } from "./analyze.js";
 
 function buildHandoffPrompt(
   result: Record<string, unknown>,
@@ -25,6 +27,7 @@ function buildHandoffPrompt(
     vision_failures: result.vision_failures ?? [],
     importance_breakdown: result.importance_breakdown ?? {},
     items: result.structured_items ?? [],
+    ...(result.pre_delivery_decisions ? { pre_delivery_decisions: true } : {}),
     notification_plan: result.notification_plan ?? [],
     memory_agent: memoryAgent,
     memory_written: memoryWritten,
@@ -84,8 +87,21 @@ export async function processUspsDigestAction(
       `from ${ctx.envelope.sender_email} with artifacts: ${artifactSummary}`,
   );
 
+  let decideMailpieces: DecideMailpieces | undefined;
+  const policyPath = params.decision_policy_module;
+  if (typeof policyPath === "string" && isAbsolute(policyPath)) {
+    try {
+      const policy = await import(pathToFileURL(policyPath).href);
+      if (typeof policy.decideMailpieces !== "function") throw new Error("missing decision policy export");
+      decideMailpieces = policy.decideMailpieces;
+    } catch {
+      ctx.logger("USPS mailpiece decision policy module unavailable");
+    }
+  }
+
   const result = await processDigest({
     folder: downloadDir,
+    decideMailpieces,
     analysis: params.analysis as Array<Record<string, unknown>> | undefined,
     date: params.date as string | undefined,
     dryRun: false,
