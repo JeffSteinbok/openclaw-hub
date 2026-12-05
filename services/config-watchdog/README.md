@@ -15,7 +15,7 @@ On every config file change:
    - Swap in `openclaw.json.last-good` → restart → check
    - Try each numbered backup in order → restart → check
    - Run `openclaw doctor fix` → restart → check
-   - **If all fail**: file a GitHub issue on `JeffSteinbok/octo` with the `doctor` output and give up
+   - **If all fail**: file a GitHub issue in the configured incident tracker with the `doctor` output and give up
 
 Bad configs are stashed as `openclaw.json.bad.<timestamp>` — nothing is ever deleted.
 
@@ -34,8 +34,10 @@ Bad configs are stashed as `openclaw.json.bad.<timestamp>` — nothing is ever d
 | `OPENCLAW_SYSTEMD_UNIT` | `openclaw-gateway.service` | systemd unit to restart (Linux) |
 | `OPENCLAW_LAUNCHD_LABEL` | `ai.openclaw.gateway` | launchd label to restart (macOS) |
 | `GITHUB_TOKEN` | _(required for incidents)_ | GitHub token for filing issues |
-| `WATCHDOG_GITHUB_OWNER` | `JeffSteinbok` | GitHub repo owner |
-| `WATCHDOG_GITHUB_REPO` | `octo` | GitHub repo name |
+| `WATCHDOG_GITHUB_OWNER` | _(set for your installation)_ | Incident tracker repository owner |
+| `WATCHDOG_GITHUB_REPO` | _(set for your installation)_ | Incident tracker repository name |
+
+Set both variables in the service environment to the owner and name of your own GitHub incident repository. Use a `GITHUB_TOKEN` with permission to create issues there.
 
 ## Building
 
@@ -85,6 +87,6 @@ config changed
            ├─ openclaw doctor fix → restart → health poll 30s
            │       HEALTHY → done ✅
            │
-           └─ file GitHub issue (JeffSteinbok/octo) with doctor output
+           └─ file GitHub issue in the configured incident tracker with doctor output
                    GIVE UP 🛑
 ```

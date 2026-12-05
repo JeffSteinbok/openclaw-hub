@@ -241,13 +241,9 @@ In your repo → Settings → Webhooks → Add webhook:
 - **Secret:** same value as `GITHUB_WEBHOOK_SECRET`
 - **Events:** Issues, Pull requests (or whatever your mapping handles)
 
-## Local config (octo)
+## Local config
 
-The config file and `.env` live in `octo` (not this repo):
-
-- Config: `~/.openclaw/services/webhook-proxy-config.json`
-- Env: `~/.openclaw/services/webhook-proxy.env`
-- systemd unit: managed in `octo/services/webhook-proxy/`
+Follow the [installation instructions](#installation) to set up the proxy. Save your route config to `~/.openclaw/services/webhook-proxy-config.json` or set `WEBHOOK_PROXY_CONFIG` to use a different path. On Linux, put your environment variables in the file specified by `EnvironmentFile` in your [systemd unit](#systemd-service-linux).
 
 ## Security notes
 
