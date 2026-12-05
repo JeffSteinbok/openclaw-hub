@@ -42,7 +42,7 @@ Only the listed agents can be named, so a caller can't spend another agent's dec
 
 ## Used by
 
-[Octo](https://octo.steinbok.net/decision-models) calls it from `scripts/decide.py` for gates that run in scripts (cost-report labels, calendar event classification and others), each rolled out log-only first.
+[Octo](https://octo.steinbok.net/decision-models.html) calls it from scheduled decision gates (cost-report labels, calendar event classification and others), each rolled out log-only first.
 
 ## Plugin Structure
 

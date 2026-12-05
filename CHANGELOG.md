@@ -64,7 +64,7 @@
 - Comprehensive documentation overhaul: plugins/README.md, cli-shared README, main README update.
 
 ### Migrated
-- Moved `octo-satellite` and `weightwatchers` plugins from [octo](https://github.com/JeffSteinbok/octo) (open-sourced).
+- Open-sourced the [Octo Satellite](plugins/octo-satellite/) and [WeightWatchers](plugins/weightwatchers/) plugins here.
 - Renamed satellite directory to `octo-satellite`.
 
 ### Changed
