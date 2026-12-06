@@ -108,7 +108,8 @@ if (store.isPaired()) {
     };
   }
   backend = {
-    invoke: (agent, tool, args) => gateway.invoke(agent, tool, args),
+    invoke: (agent, tool, args, timeoutMs) => gateway.invoke(agent, tool, args, timeoutMs),
+    prepareInvoke: () => gateway.prepareInvoke(),
     ask: (agent, prompt) => gateway.ask(agent, prompt),
     send: async (name, message) => {
       const dest = destinations[name];

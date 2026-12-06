@@ -20,7 +20,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { GatewayClient, recoverTerminalReply, type DeviceIdentity } from "@openclaw/gateway-client";
+import { GatewayClient, GatewayClientRequestError, recoverTerminalReply, type DeviceIdentity } from "@openclaw/gateway-client";
 import { PROTOCOL_VERSION } from "@openclaw/gateway-protocol/version";
 
 export const ROLE = "operator";
@@ -196,6 +196,12 @@ export interface Destination {
   to: string;
 }
 
+export class SentInvocationError extends Error {}
+
+export type DirectInvoke = (
+  agent: string, tool: string, args: Record<string, unknown>, timeoutMs?: number,
+) => Promise<unknown>;
+
 export interface AskResult {
   ok: boolean;
   text: string;
@@ -286,25 +292,38 @@ export class OpenClawGateway {
    * Call one OpenClaw tool directly (tools.invoke) under `agent`'s tool policy.
    * Returns the tool's structured result (`details`), falling back to its text.
    */
-  async invoke(agent: string, tool: string, args: Record<string, unknown>): Promise<unknown> {
+  async invoke(agent: string, tool: string, args: Record<string, unknown>, timeoutMs?: number): Promise<unknown> {
+    const invoke = await this.prepareInvoke();
+    return invoke(agent, tool, args, timeoutMs);
+  }
+
+  /** Connect before starting a shared RPC deadline. */
+  async prepareInvoke(): Promise<DirectInvoke> {
     const client = await this.connected();
-    const r = (await client.request("tools.invoke", {
-      name: tool,
-      agentId: agent,
-      args,
-      idempotencyKey: crypto.randomUUID(),
-    })) as { ok?: boolean; output?: { details?: unknown; content?: { text?: string }[] }; error?: { message?: string } };
-    if (!r?.ok) throw new Error(`${tool}: ${r?.error?.message ?? "failed"}`);
-    const details = r.output?.details;
-    if (details !== undefined && details !== null && !(typeof details === "object" && Object.keys(details).length === 0)) {
-      return details;
-    }
-    const text = r.output?.content?.[0]?.text ?? "";
-    try {
-      return JSON.parse(text);
-    } catch {
-      return text;
-    }
+    return async (agent, tool, args, timeoutMs) => {
+      let sent = false;
+      const r = await client.request<{ ok?: boolean; output?: { details?: unknown; content?: { text?: string }[] }; error?: { message?: string } }>(
+        "tools.invoke",
+        { name: tool, agentId: agent, args, idempotencyKey: crypto.randomUUID() },
+        timeoutMs === undefined ? undefined : { timeoutMs, onSent: () => { sent = true; } },
+      ).catch((error: unknown) => {
+        if (sent && !(error instanceof GatewayClientRequestError)) {
+          throw new SentInvocationError("Gateway did not confirm the invocation.", { cause: error });
+        }
+        throw error;
+      });
+      if (!r?.ok) throw new Error(`${tool}: ${r?.error?.message ?? "failed"}`);
+      const details = r.output?.details;
+      if (details !== undefined && details !== null && !(typeof details === "object" && Object.keys(details).length === 0)) {
+        return details;
+      }
+      const text = r.output?.content?.[0]?.text ?? "";
+      try {
+        return JSON.parse(text);
+      } catch {
+        return text;
+      }
+    };
   }
 
   /** Wait for a connection before an operation that must distinguish preflight failure from a send. */
