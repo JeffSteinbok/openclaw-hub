@@ -7,12 +7,21 @@ import { join } from "node:path";
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair, type CryptoKey } from "jose";
 import { createMcpHttpServer } from "../src/server.js";
 import { authenticate, type AuthConfig } from "../src/auth.js";
+import type { DirectInvoke } from "../src/gateway.js";
 import { parseConfig } from "../src/config.js";
 import exampleConfig from "../tools.example.json" with { type: "json" };
 
 const OCTODOT = "https://chatgpt.example.test/oauth/example/client.json";
 const CONFIG = parseConfig({
   ...exampleConfig,
+  tools: exampleConfig.tools.map((tool) => tool.name === "control_house" ? {
+    ...tool,
+    params: {
+      request: { type: "string", optional: true, maxLength: 500 },
+      entity_id: { type: "enum", optional: true, values: ["switch.christmas_tree_switch"] },
+      action: { type: "enum", optional: true, values: ["turn_on", "turn_off"] },
+    },
+  } : tool),
   clientTools: { [OCTODOT]: ["ping", "house_status", "calendar", "control_house", "send_message"] },
 });
 
@@ -299,7 +308,7 @@ describe("configured tools", () => {
     media_player: { output: [{ entity_id: "media_player.tv", state: "on", attributes: { friendly_name: "TV" } }] },
   } as Record<string, unknown>;
 
-  async function serverWith(destinations: Record<string, string> | null, fail = false, initialConfig = CONFIG) {
+  async function serverWith(destinations: Record<string, string> | null, fail = false, initialConfig = CONFIG, direct?: DirectInvoke) {
     let config = initialConfig;
     const calls: Call[] = [];
     const backend =
@@ -307,6 +316,7 @@ describe("configured tools", () => {
         ? undefined
         : {
             destinations,
+            ...(direct ? { prepareInvoke: async () => direct } : {}),
             remind: (at: number, to: string, text: string) => {
               calls.push({ kind: "remind", args: [at, to, text] });
               return "reminder-id";
@@ -458,6 +468,55 @@ describe("configured tools", () => {
     expect(reversed.result.isError).toBe(true);
     expect(calls).toEqual([]);
     s.close();
+  });
+
+  it("publishes the structured form as a write and requires the existing grant", async () => {
+    const { s, call, calls } = await serverWith({});
+    try {
+      const list = await call("tools/list");
+      const tool = list.result.tools.find((entry: { name: string }) => entry.name === "control_house");
+      expect(tool.annotations.readOnlyHint).toBe(false);
+      expect(tool.inputSchema).toMatchObject({
+        additionalProperties: false,
+        properties: {
+          request: { type: "string" },
+          entity_id: { enum: ["switch.christmas_tree_switch"] },
+          action: { enum: ["turn_on", "turn_off"] },
+        },
+      });
+      const denied = await call("tools/call", {
+        name: "control_house",
+        arguments: { entity_id: "switch.christmas_tree_switch", action: "turn_on" },
+      }, { client_id: "unlisted" });
+      expect(denied.result?.isError ?? denied.error).toBeTruthy();
+      expect(calls).toEqual([]);
+    } finally {
+      s.close();
+    }
+  });
+
+  it("rejects missing, mixed, unknown and extra fields before dispatch", async () => {
+    const entity_id = "switch.christmas_tree_switch";
+    const valid = { entity_id, action: "turn_on" };
+    const invalid = [
+      {}, { request: "" }, { request: "   " }, { entity_id }, { action: "turn_on" },
+      { ...valid, request: "turn the tree on" }, { ...valid, data: {} }, { ...valid, area_id: "hall" },
+      { ...valid, entity_id: "switch.other" }, { ...valid, entity_id: "christmas tree" },
+      { ...valid, action: "toggle" }, { ...valid, entity_id: [entity_id] },
+      { request: "turn off the hall light", extra: true },
+    ];
+    const directCalls: unknown[] = [];
+    const { s, call, calls } = await serverWith({}, false, CONFIG, async (...args) => directCalls.push(args));
+    try {
+      for (const args of invalid) {
+        const reply = await call("tools/call", { name: "control_house", arguments: args });
+        expect(reply.result?.isError ?? reply.error, JSON.stringify(args)).toBeTruthy();
+      }
+      expect(calls).toEqual([]);
+      expect(directCalls).toEqual([]);
+    } finally {
+      s.close();
+    }
   });
 
   it("control_house quotes the request into the prompt", async () => {

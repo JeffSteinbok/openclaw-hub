@@ -7,6 +7,8 @@ import { z } from "zod";
 import { CONDENSERS, type CallResult } from "./condense.js";
 import { DATE_RANGES, type BridgeConfig, type ParamSpec, type ToolSpec } from "./config.js";
 
+import { SentInvocationError, type DirectInvoke } from "./gateway.js";
+
 export interface ToolResult {
   ok: boolean;
   text: string;
@@ -15,7 +17,8 @@ export interface ToolResult {
 /** What the tools need from OpenClaw. gateway.ts implements it. */
 export interface BridgeBackend {
   /** Call an OpenClaw tool directly under `agent`'s tool policy; returns its structured output. */
-  invoke(agent: string, tool: string, args: Record<string, unknown>): Promise<unknown>;
+  invoke: DirectInvoke;
+  prepareInvoke?: () => Promise<DirectInvoke>;
   /** Send a prompt to an agent and return its reply. */
   ask(agent: string, prompt: string): Promise<ToolResult>;
   /** Send a message to a named destination. */
@@ -98,6 +101,62 @@ async function guarded(run: () => Promise<ToolResult>) {
   }
 }
 
+const TREE_SWITCH = "switch.christmas_tree_switch";
+const HOUSE_RPC_BUDGET_MS = 2_500;
+const READ_INTERVAL_MS = 150;
+
+function hasStructuredHouseControl(spec: ToolSpec): boolean {
+  return spec.name === "control_house" && spec.kind === "change" && Boolean(
+    spec.ask && spec.params?.entity_id && spec.params.action,
+  );
+}
+
+const stateSchema = z.object({ entity_id: z.string(), state: z.string() });
+const serviceResultSchema = z.object({
+  error: z.string().optional(),
+  output: z.unknown().optional(),
+  states: z.array(stateSchema.partial({ state: true }).extend({ updated: z.boolean().optional(), error: z.string().optional() })).optional(),
+});
+const readResultSchema = z.object({ output: stateSchema, error: z.undefined().optional() });
+
+async function controlHouse(action: "turn_on" | "turn_off", backend: BridgeBackend): Promise<ToolResult> {
+  if (!backend.prepareInvoke) return { ok: false, text: "Structured house control is unavailable." };
+  const invoke = await backend.prepareInvoke();
+  const deadline = performance.now() + HOUSE_RPC_BUDGET_MS;
+  const remaining = () => Math.floor(deadline - performance.now());
+  const target = { entity_id: TREE_SWITCH };
+  const expected = action === "turn_on" ? "on" : "off";
+  const verified = { ok: true, text: `verified ${expected}` };
+  const unconfirmed = { ok: false, text: "command sent; state unconfirmed" };
+  const matches = (state: { entity_id: string; state?: string }) => state.entity_id === TREE_SWITCH && state.state === expected;
+
+  try {
+    const service = serviceResultSchema.safeParse(await invoke(
+      "external", "hass_service_call", { domain: "switch", service: action, ...target }, HOUSE_RPC_BUDGET_MS,
+    ));
+    if (service.success && service.data.error) return { ok: false, text: "Home Assistant did not confirm the command." };
+    if (remaining() > 0 && service.success && Array.isArray(service.data.output) && service.data.output.length === 0
+      && service.data.states?.some((state) => state.updated && !state.error && matches(state))) return verified;
+  } catch (error) {
+    if (error instanceof SentInvocationError) return unconfirmed;
+    throw error;
+  }
+
+  let timeoutMs = remaining();
+  while (timeoutMs > 0) {
+    try {
+      const read = readResultSchema.safeParse(await invoke("external", "hass_state_get", target, timeoutMs));
+      if (remaining() > 0 && read.success && matches(read.data.output)) return verified;
+    } catch {
+      return unconfirmed;
+    }
+    if (remaining() <= READ_INTERVAL_MS) break;
+    await new Promise((resolve) => setTimeout(resolve, READ_INTERVAL_MS));
+    timeoutMs = remaining();
+  }
+  return unconfirmed;
+}
+
 function runTool(spec: ToolSpec, config: BridgeConfig, backend: BridgeBackend, now: () => Date) {
   const timezone = config.timezone ?? "UTC";
   return async (params: Record<string, unknown>) =>
@@ -111,6 +170,18 @@ function runTool(spec: ToolSpec, config: BridgeConfig, backend: BridgeBackend, n
       }
       if (spec.send) {
         return backend.send(String(params["to"]), String(params["message"]));
+      }
+      if (hasStructuredHouseControl(spec)) {
+        const { request, entity_id, action } = params;
+        if (entity_id !== undefined || action !== undefined) {
+          if (request !== undefined || entity_id !== TREE_SWITCH || (action !== "turn_on" && action !== "turn_off")) {
+            return { ok: false, text: "Supply the allowed entity_id and action together, or request alone." };
+          }
+          return controlHouse(action, backend);
+        }
+        if (typeof request !== "string" || !request.trim()) {
+          return { ok: false, text: "Supply a non-empty request or the allowed entity_id and action." };
+        }
       }
       if (spec.ask) {
         return backend.ask(spec.ask.agent ?? config.agent, fillPrompt(spec.ask.prompt, params, spec.params ?? {}));
@@ -199,7 +270,9 @@ export function registerTools(
       {
         title: spec.title ?? spec.name,
         description,
-        ...(Object.keys(inputSchema).length ? { inputSchema } : {}),
+        ...(Object.keys(inputSchema).length ? {
+          inputSchema: hasStructuredHouseControl(spec) ? z.strictObject(inputSchema) : inputSchema,
+        } : {}),
         annotations: spec.kind === "read" ? READ_ONLY : CHANGES,
       },
       async (params: Record<string, unknown>) => {

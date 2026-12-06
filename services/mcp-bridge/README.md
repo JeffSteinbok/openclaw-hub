@@ -42,6 +42,14 @@ The bridge reloads only the grants and checks names against the running tool def
 It retains the previous grants if parsing or validation fails. Check the log for confirmation.
 Tool definition changes take effect on restart.
 
+An optional structured `control_house` form is enabled when a change tool with
+that name and an `ask` action declares `entity_id` and `action` in its parameters.
+Declare both as optional enums and make `request` optional. The bridge accepts
+only `switch.christmas_tree_switch` paired with `turn_on` or `turn_off`, or a
+plain-English `request` by itself. The structured form invokes Home Assistant
+tools under the Gateway policy for `external` and verifies the reported state
+within about 2.5 seconds after connecting. It sends at most one service call.
+
 ```json
 {
   "name": "home",
