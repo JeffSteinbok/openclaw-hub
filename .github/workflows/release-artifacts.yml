@@ -12,16 +12,19 @@ on:
         required: false
         type: string
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
   release:
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@v7
@@ -42,16 +45,34 @@ jobs:
       - name: Export release artifacts
         run: npm run export:release
 
-      - name: Package artifacts
+      - name: Validate release inputs
+        env:
+          REQUESTED_TAG: ${{ inputs.tag_name }}
+          REQUESTED_TITLE: ${{ inputs.release_title }}
+        run: |
+          if [[ -n "$REQUESTED_TAG" && ! "$REQUESTED_TAG" =~ ^[[:alnum:]][[:alnum:]._-]{0,127}$ ]]; then
+            echo "::error::Invalid release tag."
+            exit 1
+          fi
+          if [[ "$REQUESTED_TITLE" =~ [[:cntrl:]] || "${#REQUESTED_TITLE}" -gt 150 ]]; then
+            echo "::error::Invalid release title."
+            exit 1
+          fi
+
+      - name: Stage release artifacts
         run: |
           set -euo pipefail
           mkdir -p out/release-assets
           hub_version="$(jq -r '.hubVersion' release-manifest.json)"
           bundle_root="openclaw-hub-v${hub_version}"
           bundle_asset="$(jq -r '.bundleAsset' release-manifest.json)"
+          if [[ ! "$hub_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ||
+                ! "$bundle_asset" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*\.tar\.gz$ ]]; then
+            echo "::error::Invalid release version or asset filename."
+            exit 1
+          fi
           mkdir -p "out/release-assets/${bundle_root}"
           cp -R out/export/. "out/release-assets/${bundle_root}/"
-          tar -C out/release-assets -czf "out/release-assets/${bundle_asset}" "${bundle_root}"
           {
             echo '# OpenClaw Hub bundle'
             echo
@@ -64,21 +85,24 @@ jobs:
             jq -r '.includes.sharedPython[] | "- shared library: `" + . + "`"' release-manifest.json
           } > out/release-assets/RELEASE_NOTES.md
 
+      - name: Scan staged release files
+        uses: ./.github/actions/scan-secrets
+        with:
+          mode: filesystem
+          path: out/release-assets
+
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+          REQUESTED_TAG: ${{ inputs.tag_name }}
+          REQUESTED_TITLE: ${{ inputs.release_title }}
         run: |
           set -euo pipefail
           hub_version="$(jq -r '.hubVersion' release-manifest.json)"
-          tag_name="${{ inputs.tag_name }}"
-          release_title="${{ inputs.release_title }}"
-          if [ -z "$tag_name" ]; then
-            tag_name="hub-v${hub_version}"
-          fi
-          if [ -z "$release_title" ]; then
-            release_title="OpenClaw Hub ${hub_version}"
-          fi
+          tag_name="${REQUESTED_TAG:-hub-v${hub_version}}"
+          release_title="${REQUESTED_TITLE:-OpenClaw Hub ${hub_version}}"
           bundle_asset="$(jq -r '.bundleAsset' release-manifest.json)"
+          tar -C out/release-assets -czf "out/release-assets/${bundle_asset}" "openclaw-hub-v${hub_version}"
           gh release create "$tag_name" "out/release-assets/${bundle_asset}" \
             --title "$release_title" \
             --notes-file out/release-assets/RELEASE_NOTES.md

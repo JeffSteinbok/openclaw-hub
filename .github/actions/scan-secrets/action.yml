@@ -1,0 +1,53 @@
+name: Scan for secrets
+description: Fail when TruffleHog reports a finding or cannot complete a scan.
+inputs:
+  mode:
+    description: Repository history or a directory of release files
+    required: true
+  path:
+    description: Directory to scan in filesystem mode
+    required: false
+
+runs:
+  using: composite
+  steps:
+    - name: Install TruffleHog
+      shell: bash
+      run: |
+        archive="$RUNNER_TEMP/trufflehog_3.100.1_linux_amd64.tar.gz"
+        curl -fsSL -o "$archive" https://github.com/trufflesecurity/trufflehog/releases/download/v3.100.1/trufflehog_3.100.1_linux_amd64.tar.gz
+        echo "b2460688116f29ce33f1afe16d14fef3fa3db928e74ba55a6c9fed392c60ad69  $archive" | sha256sum --check
+        tar -xzf "$archive" -C "$RUNNER_TEMP" trufflehog
+
+    - name: Run TruffleHog
+      shell: bash
+      env:
+        SCAN_MODE: ${{ inputs.mode }}
+        SCAN_PATH: ${{ inputs.path }}
+      run: |
+        case "$SCAN_MODE" in
+          git)
+            target=(git "file://$PWD")
+            ;;
+          filesystem)
+            if [[ ! -d "$SCAN_PATH" ]]; then
+              echo "::error::The release scan directory is missing."
+              exit 1
+            fi
+            target=(filesystem "$SCAN_PATH" --no-verification)
+            ;;
+          *)
+            echo "::error::Invalid scan mode."
+            exit 1
+            ;;
+        esac
+        scan_exit=0
+        "$RUNNER_TEMP/trufflehog" "${target[@]}" \
+          --results=verified,unverified,unknown --no-ignore-tag --fail --fail-on-scan-errors --no-update --json \
+          > "$RUNNER_TEMP/trufflehog-results.json" 2>&1 || scan_exit=$?
+        if [ "$scan_exit" -eq 183 ]; then
+          echo "::error::TruffleHog reported a finding."
+        elif [ "$scan_exit" -ne 0 ]; then
+          echo "::error::TruffleHog could not complete the scan (exit $scan_exit)."
+        fi
+        exit "$scan_exit"
