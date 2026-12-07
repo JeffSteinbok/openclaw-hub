@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-07
+
+- Pin Fastmail SSE to package-tracking 1.0.6 so it shares the Gateway’s SQLite write lock.
+
 ## 2026-12-06
 
 - Refresh the release bundle inventory and run webhook-proxy tests in CI.
