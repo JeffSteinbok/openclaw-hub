@@ -37,13 +37,23 @@ jobs:
           python-version: "3.11"
 
       - name: Install dependencies
-        run: npm install
+        run: npm ci
 
       - name: Build mirrored plugins
         run: npm run build
 
       - name: Export release artifacts
         run: npm run export:release
+
+      - name: Smoke-test exported Fastmail SSE
+        run: |
+          set -euo pipefail
+          smoke_dir="$(mktemp -d "$RUNNER_TEMP/fastmail-sse.XXXXXX")"
+          trap 'rm -rf "$smoke_dir"' EXIT
+          cp -R out/export/services/fastmail-sse/. "$smoke_dir/"
+          cd "$smoke_dir"
+          npm install --omit=dev
+          node --input-type=module -e 'await import("./dist/actions.js")'
 
       - name: Validate release inputs
         env:
@@ -71,6 +81,15 @@ jobs:
             echo "::error::Invalid release version or asset filename."
             exit 1
           fi
+          if ! jq -e --slurpfile exported out/export/manifest.json '
+            .includes as $expected
+            | ($expected.plugins | sort) == ([$exported[0].artifacts[] | select(.kind == "plugin") | .name] | sort)
+            and ($expected.services | sort) == ([$exported[0].artifacts[] | select(.kind == "service") | .name] | sort)
+            and ($expected.sharedPython | sort) == ([$exported[0].artifacts[].vendored_python[]] | unique)
+          ' release-manifest.json > /dev/null; then
+            echo "::error::Exported components differ from release-manifest.json."
+            exit 1
+          fi
           mkdir -p "out/release-assets/${bundle_root}"
           cp -R out/export/. "out/release-assets/${bundle_root}/"
           {
@@ -83,6 +102,7 @@ jobs:
             jq -r '.includes.services[] | "- service: `" + . + "`"' release-manifest.json
             jq -r '.includes.plugins[] | "- plugin: `" + . + "`"' release-manifest.json
             jq -r '.includes.sharedPython[] | "- shared library: `" + . + "`"' release-manifest.json
+            echo '- Fastmail SSE includes its USPS mail action dependency.'
           } > out/release-assets/RELEASE_NOTES.md
 
       - name: Scan staged release files
@@ -103,6 +123,23 @@ jobs:
           release_title="${REQUESTED_TITLE:-OpenClaw Hub ${hub_version}}"
           bundle_asset="$(jq -r '.bundleAsset' release-manifest.json)"
           tar -C out/release-assets -czf "out/release-assets/${bundle_asset}" "openclaw-hub-v${hub_version}"
+          tag_ref="refs/tags/${tag_name}"
+          remote_refs="$(git ls-remote origin "$tag_ref" "${tag_ref}^{}")"
+          if [[ -z "$remote_refs" ]]; then
+            gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+              -f ref="$tag_ref" -f sha="$GITHUB_SHA" > /dev/null
+            remote_refs="$(git ls-remote origin "$tag_ref" "${tag_ref}^{}")"
+          fi
+          tag_sha="$(awk -F '\t' -v ref="$tag_ref" '
+            $2 == ref { direct = $1 }
+            $2 == ref "^{}" { peeled = $1 }
+            END { print peeled ? peeled : direct }
+          ' <<< "$remote_refs")"
+          if [[ "$tag_sha" != "$GITHUB_SHA" ]]; then
+            echo "::error::Release tag points to a different commit."
+            exit 1
+          fi
           gh release create "$tag_name" "out/release-assets/${bundle_asset}" \
+            --verify-tag \
             --title "$release_title" \
             --notes-file out/release-assets/RELEASE_NOTES.md

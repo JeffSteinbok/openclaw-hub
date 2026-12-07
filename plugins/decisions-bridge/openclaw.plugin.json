@@ -1,0 +1,27 @@
+{
+  "id": "decisions-bridge",
+  "name": "Decisions Bridge",
+  "description": "Lets scripts ask an agent's decision model a typed question through the decisions-bridge.evaluate Gateway method.",
+  "version": "0.1.0",
+  "entry": "./dist/index.js",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "agents": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Agent IDs whose decisionModel callers may use. Calls naming any other agent are refused."
+      }
+    }
+  },
+  "contracts": {
+    "tools": []
+  },
+  "activation": {
+    "onStartup": true
+  },
+  "openclaw": {}
+}

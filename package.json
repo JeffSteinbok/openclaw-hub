@@ -1,7 +1,7 @@
 {
   "name": "openclaw-hub",
   "private": true,
-  "version": "2026.4.19",
+  "version": "2026.12.6",
   "type": "module",
   "workspaces": [
     "libs/ts/mail_action_usps",
@@ -23,11 +23,13 @@
     "plugins/octo-satellite",
     "plugins/weightwatchers",
     "plugins/fs-utils",
-    "plugins/decisions-bridge"
+    "plugins/decisions-bridge",
+    "plugins/outlook",
+    "plugins/reporting"
   ],
   "scripts": {
     "build:libs": "npm run build --workspace libs/ts/mail_action_usps && npm run build --workspace services/fastmail-sse",
-    "build:plugins": "npm run build --workspace plugins/fastmail --workspace plugins/glances --workspace plugins/goodreads --workspace plugins/homeassistant --workspace plugins/html-to-pdf --workspace plugins/ics-calendar --workspace plugins/llmvision --workspace plugins/md-to-html --workspace plugins/outlook-work-calendar --workspace plugins/spotify --workspace plugins/withings --workspace plugins/usps-mail --workspace plugins/octo-satellite --workspace plugins/weightwatchers --workspace plugins/fs-utils --workspace plugins/decisions-bridge",
+    "build:plugins": "npm run build --workspace plugins/fastmail --workspace plugins/glances --workspace plugins/goodreads --workspace plugins/homeassistant --workspace plugins/html-to-pdf --workspace plugins/ics-calendar --workspace plugins/llmvision --workspace plugins/md-to-html --workspace plugins/outlook-work-calendar --workspace plugins/spotify --workspace plugins/withings --workspace plugins/usps-mail --workspace plugins/octo-satellite --workspace plugins/weightwatchers --workspace plugins/fs-utils --workspace plugins/decisions-bridge --workspace plugins/outlook --workspace plugins/reporting --workspace plugins/screenshot-capture",
     "build": "npm run build:libs && npm run build:plugins",
     "test:scripts": "python3 -m unittest scripts.tests.test_export_artifacts",
     "export:artifacts": "python3 scripts/export_artifacts.py",
