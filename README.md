@@ -22,7 +22,9 @@ Public plugins, CLIs, services, and shared libraries for [OpenClaw](https://jeff
 | 📝 | [Markdown to HTML](plugins/md-to-html/) | Convert extended Markdown to styled HTML |
 | 🗂️ | [Obsidian Vault](https://github.com/JeffSteinbok/carapace-obsidian) | Read-only access to an Obsidian vault — search, read, and explore notes *(standalone repo)* |
 | 🛰️ | [Octo Satellite](plugins/octo-satellite/) | Remote agent for running plugins on secondary machines |
+| ✉️ | [Outlook](plugins/outlook/) | Microsoft Graph mail and calendar tools |
 | 🗓️ | [Outlook Work Calendar](plugins/outlook-work-calendar/) | Work-focused Outlook calendar |
+| 📑 | [Reporting](plugins/reporting/) | Render Markdown reports to HTML and PDF |
 | 📸 | [Screenshot Capture](plugins/screenshot-capture/) | Capture screenshots from paired nodes, write to media store |
 | 🎵 | [Spotify](plugins/spotify/) | Playback control and search |
 | 📮 | [USPS Mail](plugins/usps-mail/) | Operator-facing USPS Informed Delivery tools |

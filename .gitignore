@@ -35,3 +35,4 @@ tsup.config.js
 
 # Generated plugin manifests (rebuilt by carapace-generate-cli)
 openclaw.plugin.json
+!plugins/decisions-bridge/openclaw.plugin.json

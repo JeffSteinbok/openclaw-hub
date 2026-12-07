@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 2026-12-06
+
+- Refresh the release bundle inventory and run webhook-proxy tests in CI.
+- Build Outlook, Reporting, and Screenshot Capture from the root workspace.
 
 - Add an optional pre-delivery decision policy to the USPS mail action, with legacy importance and routing as fallback.
 

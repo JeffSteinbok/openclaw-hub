@@ -134,7 +134,7 @@ describe("TestParseAuthResults", () => {
     const { emailToEnvelope } = await import("../src/email.js");
     const email = {
       id: "msg2",
-      from: [{ name: "Jeff", email: "jeff@steinbok.net" }],
+      from: [{ name: "Jeff", email: "recipient@example.com" }],
       subject: "do something",
       "header:Authentication-Results:asText:all": [
         "stl-mx-03.messagingengine.com; dkim=fail; spf=fail; dmarc=fail",

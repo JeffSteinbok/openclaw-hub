@@ -23,7 +23,7 @@ jobs:
           node-version: 24
 
       - name: Install Node dependencies
-        run: npm install
+        run: npm ci
 
       - name: Build
         run: npm run build
@@ -49,6 +49,12 @@ jobs:
         run: |
           npm ci
           npm run build
+          npm test
+
+      - name: Run webhook proxy tests
+        working-directory: services/webhook-proxy
+        run: |
+          npm ci
           npm test
 
       - name: Run service tests

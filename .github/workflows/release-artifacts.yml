@@ -37,7 +37,7 @@ jobs:
           python-version: "3.11"
 
       - name: Install dependencies
-        run: npm install
+        run: npm ci
 
       - name: Build mirrored plugins
         run: npm run build
@@ -69,6 +69,15 @@ jobs:
           if [[ ! "$hub_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ||
                 ! "$bundle_asset" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*\.tar\.gz$ ]]; then
             echo "::error::Invalid release version or asset filename."
+            exit 1
+          fi
+          if ! jq -e --slurpfile exported out/export/manifest.json '
+            .includes as $expected
+            | ($expected.plugins | sort) == ([$exported[0].artifacts[] | select(.kind == "plugin") | .name] | sort)
+            and ($expected.services | sort) == ([$exported[0].artifacts[] | select(.kind == "service") | .name] | sort)
+            and ($expected.sharedPython | sort) == ([$exported[0].artifacts[].vendored_python[]] | unique)
+          ' release-manifest.json > /dev/null; then
+            echo "::error::Exported components differ from release-manifest.json."
             exit 1
           fi
           mkdir -p "out/release-assets/${bundle_root}"
@@ -104,5 +113,6 @@ jobs:
           bundle_asset="$(jq -r '.bundleAsset' release-manifest.json)"
           tar -C out/release-assets -czf "out/release-assets/${bundle_asset}" "openclaw-hub-v${hub_version}"
           gh release create "$tag_name" "out/release-assets/${bundle_asset}" \
+            --target "$GITHUB_SHA" \
             --title "$release_title" \
             --notes-file out/release-assets/RELEASE_NOTES.md

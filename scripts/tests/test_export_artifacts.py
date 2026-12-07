@@ -12,6 +12,17 @@ def _write(path: Path, content: str = "") -> None:
 
 
 class ExportArtifactsTests(unittest.TestCase):
+    def test_export_without_shared_python_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            service = root / "services" / "demo"
+            _write(service / "package.json", '{"name":"demo"}\n')
+
+            artifact = export_service("demo", root / "out", services_dir=service.parent, libs_dir=root / "missing")
+
+            self.assertTrue((artifact.output_dir / "package.json").is_file())
+            self.assertEqual(artifact.vendored_packages, [])
+
     def test_export_plugin_dereferences_dist_python_and_vendors_dependency_closure(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -327,6 +327,10 @@ For each incoming email the daemon:
 
 ## Running as a Service
 
+When running from a checkout, run `npm ci` and `npm run build:libs` from the
+repository root before starting or restarting the service. Repeat the build
+after updating the checkout.
+
 ### Linux (systemd --user)
 
 Install: `systemctl --user enable fastmail-sse && systemctl --user start fastmail-sse`

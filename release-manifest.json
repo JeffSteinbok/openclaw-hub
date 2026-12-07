@@ -1,25 +1,35 @@
 {
-  "hubVersion": "2026.4.19",
-  "bundleAsset": "openclaw-hub-v2026.4.19.tar.gz",
-  "bundleRoot": "openclaw-hub-v2026.4.19",
+  "hubVersion": "2026.12.6",
+  "bundleAsset": "openclaw-hub-v2026.12.6.tar.gz",
+  "bundleRoot": "openclaw-hub-v2026.12.6",
   "includes": {
     "services": [
-      "fastmail-sse"
+      "config-watchdog",
+      "fastmail-sse",
+      "mcp-bridge",
+      "webhook-proxy"
     ],
     "plugins": [
+      "decisions-bridge",
       "fastmail",
+      "fs-utils",
       "glances",
+      "goodreads",
       "homeassistant",
       "html-to-pdf",
       "ics-calendar",
       "llmvision",
       "md-to-html",
+      "octo-satellite",
+      "outlook",
       "outlook-work-calendar",
-      "package-tracking",
+      "reporting",
+      "screenshot-capture",
       "spotify",
-      "stock-quotes",
       "usps-mail",
+      "weightwatchers",
       "withings"
-    ]
+    ],
+    "sharedPython": []
   }
 }

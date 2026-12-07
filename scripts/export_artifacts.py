@@ -27,6 +27,9 @@ def _ignore_names(path: str, names: list[str]) -> set[str]:
 
 
 def _list_shared_packages(libs_dir: Path) -> set[str]:
+    if not libs_dir.exists():
+        return set()
+
     return {
         entry.name
         for entry in libs_dir.iterdir()

@@ -54,10 +54,16 @@ npm run build
 
 ## Running as a systemd service
 
-See `config-watchdog.service` for the unit file. Install with:
+Use `config-watchdog.service` as a template. Replace every `/home/openclaw`
+in the copied unit with the service user's actual home directory. Set the
+checkout path in `ExecStart`, the gateway environment file path in
+`EnvironmentFile`, and the executable search paths in `Environment=PATH`
+to match the host. If Node is installed elsewhere, update its path in
+`ExecStart` too.
 
 ```bash
 cp config-watchdog.service ~/.config/systemd/user/
+${EDITOR:-vi} ~/.config/systemd/user/config-watchdog.service
 systemctl --user daemon-reload
 systemctl --user enable --now config-watchdog.service
 ```
