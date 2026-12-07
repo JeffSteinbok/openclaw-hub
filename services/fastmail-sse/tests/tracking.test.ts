@@ -20,6 +20,8 @@ import {
   scanAndAddPackages,
 } from "carapace-package-tracking/mail-action";
 import type { MailEnvelope } from "carapace-mail-runtime";
+import { ActionRegistry } from "carapace-mail-runtime";
+import { registerActions } from "../src/actions.js";
 
 // We need to mock the underlying scanning/storage since scanAndAddPackages
 // calls them directly. The simplest approach: test via the public API and
@@ -41,6 +43,13 @@ function makeEnvelope(overrides: Partial<MailEnvelope> = {}): MailEnvelope {
     ...overrides,
   };
 }
+
+it("registers package tracking with the Fastmail runtime and requests the email body", () => {
+  const registry = new ActionRegistry();
+  registerActions(registry, {}, [], [], {});
+
+  expect(registry.get("detect_tracking").needs_body).toBe(true);
+});
 
 describe("TestScanAndAddPackages", () => {
   const logger = vi.fn();

@@ -1,7 +1,7 @@
 {
-  "hubVersion": "2026.12.6",
-  "bundleAsset": "openclaw-hub-v2026.12.6.tar.gz",
-  "bundleRoot": "openclaw-hub-v2026.12.6",
+  "hubVersion": "2026.12.7",
+  "bundleAsset": "openclaw-hub-v2026.12.7.tar.gz",
+  "bundleRoot": "openclaw-hub-v2026.12.7",
   "includes": {
     "services": [
       "config-watchdog",

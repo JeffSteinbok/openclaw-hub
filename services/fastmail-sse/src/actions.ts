@@ -4,7 +4,7 @@
 
 import type { ActionRegistry, MailEnvelope } from "carapace-mail-runtime";
 import { registerBuiltinActions } from "carapace-mail-runtime";
-import { registerDetectTracking } from "carapace-package-tracking/mail-action";
+import { buildDetectTrackingAction } from "carapace-package-tracking/mail-action";
 import { registerUspsActions } from "@openclaw/mail-action-usps";
 import type { AccountConfig } from "./config.js";
 
@@ -20,11 +20,15 @@ export function registerActions(
       mailboxPrefix(envelope, accountConfig, accountIds, inboxIds, mailboxNames),
   });
 
-  registerDetectTracking(registry, {
-    accountLabelResolver: (envelope: MailEnvelope) =>
-      accountConfig[envelope.account_id]?.label ??
-      envelope.account_id.slice(0, 8),
-  });
+  registry.register(
+    "detect_tracking",
+    buildDetectTrackingAction({
+      accountLabelResolver: (envelope: MailEnvelope) =>
+        accountConfig[envelope.account_id]?.label ??
+        envelope.account_id.slice(0, 8),
+    }),
+    { needs_body: true },
+  );
 
   registerUspsActions(registry);
 }
