@@ -16,6 +16,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 PLUGINS_DIR = REPO_ROOT / "plugins"
 SERVICES_DIR = REPO_ROOT / "services"
 LIBS_DIR = REPO_ROOT / "libs" / "python"
+USPS_WORKSPACE = REPO_ROOT / "libs" / "ts" / "mail_action_usps"
 DEFAULT_OUTPUT_DIR = REPO_ROOT / "out" / "export"
 
 
@@ -165,6 +166,21 @@ def export_service(name: str, output_dir: Path, *, services_dir: Path = SERVICES
     dest_dir = output_dir / "services" / name
     _reset_dir(dest_dir)
     _copy_tree(service_dir, dest_dir)
+    if name == "fastmail-sse":
+        if not (USPS_WORKSPACE / "dist" / "index.js").is_file():
+            raise RuntimeError("USPS mail action is not built. Run npm run build:libs first.")
+
+        vendor_dir = dest_dir / "vendor" / "mail-action-usps"
+        vendor_dir.mkdir(parents=True)
+        shutil.copy2(USPS_WORKSPACE / "package.json", vendor_dir / "package.json")
+        _copy_tree(USPS_WORKSPACE / "dist", vendor_dir / "dist")
+        _copy_tree(USPS_WORKSPACE / "src", vendor_dir / "src")
+
+        package_path = dest_dir / "package.json"
+        package = json.loads(package_path.read_text(encoding="utf-8"))
+        package["dependencies"]["@openclaw/mail-action-usps"] = "file:vendor/mail-action-usps"
+        package_path.write_text(json.dumps(package, indent=2) + "\n", encoding="utf-8")
+        (dest_dir / ".npmrc").write_text("install-links=true\n", encoding="utf-8")
 
     vendored_packages = _resolve_required_shared_packages(
         _iter_python_files(dest_dir),
