@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-08
+
+- Add weekly skill proposals for repeated interactive tool routines and dated stale-memory findings for human review.
+
 ## 2026-12-07
 
 - Pin Fastmail SSE to package-tracking 1.0.6 so it shares the Gateway’s SQLite write lock.

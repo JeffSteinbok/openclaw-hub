@@ -39,6 +39,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 # ── Config ───────────────────────────────────────────────────────────────────
 OPENCLAW_DIR = Path.home() / ".openclaw"
@@ -88,6 +89,9 @@ FINGERPRINT_BACKUP_DIR = OPENCLAW_DIR / "state" / "agent-review" / "backups"
 FINGERPRINT_BACKUP_RETENTION_DAYS = 21
 DEFAULT_ISSUE_REPO = os.environ.get("AGENT_REVIEW_ISSUE_REPO", "")
 DEFAULT_ISSUE_LABELS = ["agent-review", "auto-filed"]
+PACIFIC = ZoneInfo("America/Los_Angeles")
+MAX_SKILL_PROPOSALS = 3
+MAX_STALE_FINDINGS = 30
 
 
 def parse_args() -> argparse.Namespace:
@@ -220,6 +224,11 @@ def save_fingerprint_state(path: Path, data: dict[str, Any]) -> None:
     temp_path.replace(path)
 
 
+def error_citations(payload: dict) -> str:
+    return "".join(f"\n- Evidence ({item['date']} PT): `{item['source']}`"
+                   for item in payload.get("evidence", []))
+
+
 def build_issue_candidates(
     tool_errors: dict[str, dict[str, Any]],
     cron_errors: dict[str, dict[str, Any]],
@@ -248,6 +257,7 @@ def build_issue_candidates(
                     f"- Weekly occurrences: {count}\n"
                     f"- Example error: `{exemplar}`\n\n"
                     "This was auto-filed because the issue recurred above the configured threshold."
+                    + error_citations(payload)
                 ),
             }
         )
@@ -274,6 +284,7 @@ def build_issue_candidates(
                     f"- Weekly occurrences: {count}\n"
                     f"- Example error: `{exemplar}`\n\n"
                     "This was auto-filed because the issue recurred above the configured threshold."
+                    + error_citations(payload)
                 ),
             }
         )
@@ -324,6 +335,23 @@ def create_github_issue(repo: str, title: str, body: str, labels: list[str]) -> 
     return True, stdout.splitlines()[-1].strip()
 
 
+def find_existing_proposal(repo: str, title: str) -> bool:
+    # GraphQL search may return similar titles. Require an exact match and
+    # treat GitHub's NOT_PLANNED reason (or an explicit declined label) as declined.
+    completed = subprocess.run(
+        ["gh", "issue", "list", "--repo", repo, "--state", "all",
+         "--search", f'"{title}" in:title', "--limit", "100",
+         "--json", "title,state,stateReason,labels"],
+        capture_output=True, text=True, check=True, timeout=30,
+    )
+    return any(
+        issue["title"].casefold() == title.casefold()
+        and (issue["state"] == "OPEN" or issue["stateReason"] == "NOT_PLANNED"
+             or any(label["name"].casefold() == "declined" for label in issue["labels"]))
+        for issue in json.loads(completed.stdout)
+    )
+
+
 def maybe_file_issues(
     *,
     state: dict[str, Any],
@@ -350,6 +378,7 @@ def maybe_file_issues(
         return result
 
     opened = 0
+    proposals_opened = 0
     fp_store = state["fingerprints"]
     now_iso = now.isoformat()
 
@@ -359,10 +388,12 @@ def maybe_file_issues(
         existing_issue = entry.get("issue", {})
         has_opened_issue = bool(existing_issue.get("url"))
 
-        if item["count"] < min_count:
+        is_proposal = item["kind"] == "skill_proposal"
+        needs_recurrence = item["kind"] not in ("skill_proposal", "stale_memory")
+        if needs_recurrence and item["count"] < min_count:
             result["skipped"].append({"fingerprint": fp, "reason": "below_min_count", "count": item["count"]})
             continue
-        if int(entry.get("times_seen", 0)) < min_runs:
+        if needs_recurrence and int(entry.get("times_seen", 0)) < min_runs:
             result["skipped"].append(
                 {
                     "fingerprint": fp,
@@ -377,6 +408,18 @@ def maybe_file_issues(
         if opened >= max_open_per_run:
             result["skipped"].append({"fingerprint": fp, "reason": "run_limit_reached"})
             continue
+
+        if is_proposal:
+            if proposals_opened >= MAX_SKILL_PROPOSALS:
+                result["skipped"].append({"fingerprint": fp, "reason": "skill_limit_reached"})
+                continue
+            try:
+                if find_existing_proposal(repo, item["title"]):
+                    result["skipped"].append({"fingerprint": fp, "reason": "existing_proposal"})
+                    continue
+            except (OSError, subprocess.SubprocessError, ValueError):
+                result["errors"].append({"fingerprint": fp, "error": "proposal_duplicate_check_failed"})
+                continue
 
         body = f"{item['body']}\n\n- Fingerprint: `{fp}`"
         ok, payload = create_github_issue(
@@ -397,6 +440,7 @@ def maybe_file_issues(
         entry["last_issue_attempt_at"] = now_iso
         entry["last_issue_attempt_error"] = None
         opened += 1
+        proposals_opened += is_proposal
         result["opened"].append({"fingerprint": fp, "issue_url": payload, "title": item["title"]})
 
     return result
@@ -533,6 +577,20 @@ def _parse_session_records(
     is_cron: bool = CRON_SOURCE_MARKER in session_key_hint
     cron_resolved: bool = False  # stop scanning for cron marker once found
     last_in_window: datetime | None = None
+    manual_turn = False
+    turn_tools: list[tuple[str, datetime, str]] = []
+    failed_turn = False
+
+    def record_turn() -> None:
+        names = tuple(tool for tool, _, _ in turn_tools)
+        if is_cron or failed_turn or not (2 <= len(names) <= 8 and len(set(names)) >= 2):
+            return
+        _, timestamp, location = turn_tools[0]
+        events.append({
+            "event_type": "manual_routine", "agent": agent, "session_id": session_id,
+            "date": timestamp.astimezone(PACIFIC).date().isoformat(),
+            "source": location, "tools": names,
+        })
 
     for location, d in records:
         # Timestamp: top-level ISO string field (NOT "ts")
@@ -599,6 +657,29 @@ def _parse_session_records(
             msg = d.get("message") or {}
             role = msg.get("role", "")
 
+            if role == "user":
+                record_turn()
+                turn_tools.clear()
+                failed_turn = False
+                content = msg.get("content", "")
+                if isinstance(content, list):
+                    content = " ".join(
+                        block.get("text", "") for block in content if isinstance(block, dict)
+                        and isinstance(block.get("text"), str)
+                    )
+                manual_turn = (
+                    ts >= since_ts and isinstance(content, str) and bool(content.strip())
+                    and not content.lstrip().casefold().startswith(("[cron:", "[heartbeat", "heartbeat", "[system"))
+                    and not re.search(r":(?:subagent|heartbeat|hook|webhook):", session_key_hint)
+                )
+
+            if role == "toolResult" and manual_turn and ts >= since_ts:
+                name = msg.get("toolName")
+                if _is_tool_error(msg) or not isinstance(name, str) or not re.fullmatch(r"[\w.-]{1,80}", name):
+                    failed_turn = True
+                elif len(turn_tools) <= 8:
+                    turn_tools.append((name, ts, location))
+
             if role == "toolResult" and _is_tool_error(msg):
                 if ts < since_ts:
                     continue  # outside the window — skip
@@ -609,6 +690,7 @@ def _parse_session_records(
                 events.append(
                     {
                         "ts": ts,
+                        "location": location,
                         "agent": agent,
                         "session_key": sk,
                         "event_type": "tool.error",
@@ -637,6 +719,7 @@ def _parse_session_records(
             events.append(
                 {
                     "ts": ts,
+                    "location": location,
                     "agent": agent,
                     "session_key": sk,
                     "event_type": record_type,
@@ -656,6 +739,7 @@ def _parse_session_records(
             events.append(
                 {
                     "ts": ts,
+                    "location": location,
                     "agent": agent,
                     "session_key": sk,
                     "event_type": record_type,
@@ -664,6 +748,8 @@ def _parse_session_records(
                     "is_cron": _is_cron,
                 }
             )
+
+    record_turn()
 
     # Record every cron session active in the window (not just errored ones)
     # so cron_stats can report ok vs errored runs.
@@ -687,32 +773,40 @@ def _resolve_sources(
     patterns: list[str],
     excluded: frozenset[str],
     metadata_only: frozenset[str] = frozenset(),
+    workspaces: dict[str, Path] | None = None,
+    workspace_patterns: list[str] | None = None,
 ) -> dict[Path, str]:
     """Resolve and deduplicate sources before any read; private ownership wins."""
+    workspaces = workspaces or {}
     root = AGENTS_DIR.resolve()
     privacy_rank = {agent: 1 for agent in metadata_only}
     privacy_rank.update({agent: 2 for agent in excluded})
     private_roots = {}
     for agent in sorted(privacy_rank, key=lambda name: (privacy_rank[name], name)):
-        for subtree in ("", "agent", "sessions", "memory", "workspace"):
+        roots = [AGENTS_DIR / agent / subtree for subtree in ("", "agent", "sessions", "memory", "workspace")]
+        if agent in workspaces:
+            roots.append(workspaces[agent])
+        for candidate in roots:
             try:
-                private_roots[(AGENTS_DIR / agent / subtree).resolve()] = agent
+                private_roots[candidate.resolve()] = agent
             except (OSError, RuntimeError):
                 continue
 
+    aliases = [(path, path.relative_to(AGENTS_DIR).parts[0])
+               for pattern in patterns for path in sorted(AGENTS_DIR.glob(pattern))]
+    aliases.extend((path, agent) for agent, workspace in sorted(workspaces.items())
+                   for pattern in workspace_patterns or [] for path in sorted(workspace.glob(pattern)))
     sources: dict[Path, str] = {}
-    for pattern in patterns:
-        for path in sorted(AGENTS_DIR.glob(pattern)):
-            alias_owner = path.relative_to(AGENTS_DIR).parts[0]
-            try:
-                resolved = path.resolve()
-            except (OSError, RuntimeError):
-                continue
-            owners = [sources.get(resolved, alias_owner), alias_owner]
-            if root in resolved.parents:
-                owners.append(resolved.relative_to(root).parts[0])
-            owners.extend(private_roots[parent] for parent in resolved.parents if parent in private_roots)
-            sources[resolved] = max(owners, key=lambda name: privacy_rank.get(name, 0))
+    for path, alias_owner in aliases:
+        try:
+            resolved = path.resolve()
+        except (OSError, RuntimeError):
+            continue
+        owners = [sources.get(resolved, alias_owner), alias_owner]
+        if root in resolved.parents:
+            owners.append(resolved.relative_to(root).parts[0])
+        owners.extend(private_roots[parent] for parent in resolved.parents if parent in private_roots)
+        sources[resolved] = max(owners, key=lambda name: privacy_rank.get(name, 0))
     return {path: agent for path, agent in sources.items() if agent not in excluded}
 
 
@@ -891,22 +985,24 @@ def parse_sqlite_sessions(
     return events, stats, issues
 
 
-def scan_memory_files(since_ts: datetime, excluded: frozenset[str] = frozenset()) -> tuple[list[tuple[str, str, str]], dict, list[str]]:
+def scan_memory_files(
+    since_ts: datetime, excluded: frozenset[str], workspaces: dict[str, Path],
+) -> tuple[list[tuple[str, str, str, str]], dict, list[str]]:
     """
     Scan daily memory markdown files for lines containing correction/issue signals.
     Returns (flags, scan_stats, scan_issues).
     """
-    flags: list[tuple[str, str, str]] = []
+    flags: list[tuple[str, str, str, str]] = []
     stats = {"files_seen": 0, "files_read": 0, "files_unreadable": 0, "files_in_window": 0}
     issues: list[str] = []
 
     # Memory files live under workspace/memory/ (workspace is a symlink per-agent)
     # We must explicitly glob both direct and workspace paths since glob() doesn't follow symlinks
-    patterns = [
-        "*/memory/20[0-9][0-9]-[0-9][0-9]-[0-9][0-9].md",
-        "*/workspace/memory/20[0-9][0-9]-[0-9][0-9]-[0-9][0-9].md",
-    ]
-    for md_path, agent in _resolve_sources(patterns, excluded).items():
+    daily_pattern = "memory/20[0-9][0-9]-[0-9][0-9]-[0-9][0-9].md"
+    patterns = [f"*/{daily_pattern}", f"*/workspace/{daily_pattern}"]
+    sources = _resolve_sources(patterns, excluded, workspaces=workspaces,
+                               workspace_patterns=[daily_pattern])
+    for md_path, agent in sources.items():
         stats["files_seen"] += 1
         date_str = md_path.stem
         try:
@@ -927,16 +1023,251 @@ def scan_memory_files(since_ts: datetime, excluded: frozenset[str] = frozenset()
 
         stats["files_read"] += 1
         with handle:
-            for line in handle:
+            for number, line in enumerate(handle, 1):
                 line = line.rstrip()
                 if not CORRECTION_PATTERN.search(line):
                     continue
                 # Skip very short or heading-only lines
                 stripped = line.strip("# -•*> \t")
                 if len(stripped) > 20:
-                    flags.append((agent, date_str, line.strip()))
+                    flags.append((agent, date_str, line.strip(), f"{md_path}:{number}"))
 
     return flags, stats, issues
+
+
+def finding_candidate(kind: str, name: str, key: str, count: int, title: str, body: str) -> dict:
+    return {
+        "kind": kind, "name": name, "fingerprint": make_fingerprint(key),
+        "fingerprint_material": key, "count": count, "exemplar_error": "",
+        "title": title, "body": body,
+    }
+
+
+def find_skill_proposals(events: list[dict]) -> list[dict]:
+    # Two distinct calendar days and cited evidence, inspired by
+    # omarshahine/orca-goals (MIT). Group separate executions by agent.
+    routines = defaultdict(dict)
+    for event in events:
+        if event["event_type"] == "manual_routine":
+            bucket = routines[event["agent"], event["tools"]]
+            bucket.setdefault(event["date"], event)
+
+    qualified = defaultdict(list)
+    for (agent, tools), days in routines.items():
+        if len(days) >= 2:
+            qualified[tools].extend(days[day] for day in sorted(days)[-7:])
+
+    proposals = []
+    for tools, examples in sorted(qualified.items()):
+        name = " → ".join(tools)
+        citations = "\n".join(
+            f"- {event['date']} PT · {event['agent']} · session `{event['session_id']}` · "
+            f"`{event['source']}`"
+            for event in examples[:14]
+        )
+        steps = "\n".join(f"{i}. Run `{tool}`." for i, tool in enumerate(tools, 1))
+        body = (
+            f"The same ordered tool routine recurred in interactive turns: **{name}**.\n\n"
+            f"### Observed executions\n\n{citations}\n\n"
+            "### Draft SKILL.md outline\n\n"
+            f"- Purpose: standardize the recurring {name} workflow.\n"
+            "- Trigger and inputs: document the shared request and the required inputs "
+            "after reviewing the cited sessions.\n\n"
+            f"{steps}\n\n"
+            "- Completion: verify the final result and document failure handling.\n"
+        )
+        title = f"Proposed skill: {name}"
+        if len(title) > 200:
+            title = f"{title[:184]} ({make_fingerprint(name)[:10]})"
+        proposals.append(finding_candidate("skill_proposal", name, f"skill:{name}",
+                                           len(examples), title, body))
+    return sorted(proposals, key=lambda candidate: -candidate["count"])
+
+
+ISO_DAY = re.compile(r"\b20\d{2}-\d{2}-\d{2}\b")
+FACT = re.compile(r"(?P<key>[\w.][\w. /()-]{1,79}?)(?:\s*:\s+|\s+=\s+|\s+is\s+)(?P<value>.+)", re.I)
+REPLACEMENT = re.compile(r"(?P<key>.+?) (?:changed|switched) from (?P<old>.+?) to (?P<value>.+)", re.I)
+WAS = re.compile(r"(?P<value>.+?)\s*\(was (?P<old>.+?)\)$", re.I)
+# Only explicitly named, non-secret settings can provide config evidence.
+CONFIG_FACTS = (
+    "agents.defaults.model.primary", "agents.defaults.userTimezone",
+    "agents.defaults.thinkingDefault", "session.scope", "gateway.mode",
+)
+
+
+def fact_value(text: str) -> str:
+    return text.strip().strip(".").strip("`").strip().casefold()
+
+
+def dated_facts(path: Path, issues: list[str]) -> list[dict]:
+    try:
+        fallback = datetime.fromtimestamp(path.stat().st_mtime, PACIFIC).date().isoformat()
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError) as exc:
+        add_issue(issues, f"unreadable memory or decision file {path}: {exc}")
+        return []
+    file_date = ISO_DAY.fullmatch(path.stem)
+    default_date = file_date.group() if file_date else fallback
+    section_date = default_date
+    facts = []
+    in_code = False
+    for number, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if stripped.startswith(("```", "~~~")):
+            in_code = not in_code
+        if in_code:
+            continue
+        date = ISO_DAY.search(line)
+        if stripped.startswith("#"):
+            section_date = date.group() if date else default_date
+            continue
+        statement = stripped.lstrip("-*• ").strip()
+        statement = re.sub(r"^20\d{2}-\d{2}-\d{2}\s*[:—-]\s*", "", statement)
+        # Separate provenance markers from the assertion's value.
+        statement = re.sub(r"\s*\[(?:source|evidence):[^\]]+\]\s*$", "", statement, flags=re.I)
+        match = REPLACEMENT.fullmatch(statement) or FACT.fullmatch(statement)
+        if not match or len(statement) > 400:
+            continue
+        key = fact_value(match["key"])
+        value = match["value"].rstrip(".")
+        old = match.groupdict().get("old")
+        if was := WAS.fullmatch(value):
+            value, old = was["value"], was["old"]
+        supersedes = old is not None or value.lower().startswith("now ")
+        facts.append({
+            "key": key, "value": fact_value(re.sub(r"^now ", "", value, flags=re.I)),
+            "old": fact_value(old) if old else None, "supersedes": supersedes,
+            "date": date.group() if date else section_date,
+            "text": line, "source": f"{path}:{number}",
+        })
+    return facts
+
+
+def read_review_config(path: Path) -> tuple[dict, str, list[str]]:
+    try:
+        config = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(config, dict):
+            raise ValueError("expected a config object")
+        return config, datetime.fromtimestamp(path.stat().st_mtime, PACIFIC).date().isoformat(), []
+    except (OSError, ValueError) as exc:
+        return {}, "", [f"could not read config evidence from {path}: {type(exc).__name__}"]
+
+
+def configured_workspaces(config: dict) -> dict[str, Path]:
+    agents = config.get("agents") or {}
+    entries = agents.get("entries")
+    if not isinstance(entries, dict):
+        entries = {entry["id"]: entry for entry in agents.get("list", [])
+                   if isinstance(entry, dict) and isinstance(entry.get("id"), str)}
+    return {agent: Path(entry["workspace"]).expanduser() for agent, entry in entries.items()
+            if isinstance(entry, dict) and isinstance(entry.get("workspace"), str)}
+
+
+def compare_memory(
+    config_path: Path, config: dict, config_date: str, workspaces: dict[str, Path],
+    excluded: frozenset[str], metadata_only: frozenset[str],
+) -> tuple[list[dict], dict, list[str]]:
+    issues: list[str] = []
+    config_facts = []
+    for key in CONFIG_FACTS:
+        value = config
+        for part in key.split("."):
+            value = value.get(part) if isinstance(value, dict) else None
+        if isinstance(value, (str, bool, int)):
+            config_facts.append({
+                "key": key.lower(), "value": fact_value(str(value)), "old": None, "supersedes": True,
+                "date": config_date, "source": f"{config_path}#{key}",
+                "text": f"{key} = {value}",
+            })
+
+    patterns = ["MEMORY.md", "memory.md", "memory/**/*.md", "DECISIONS.md", "decisions/**/*.md",
+                "DREAMS.md", "dreams.md"]
+    sources = _resolve_sources(
+        [f"*/{prefix}{pattern}" for prefix in ("", "workspace/") for pattern in patterns],
+        excluded, metadata_only, workspaces, patterns,
+    )
+    targets = defaultdict(list)
+    evidence = defaultdict(list)
+    seen_files = set()
+    agents_read = set()
+    durable_agents = set()
+    for path, agent in sources.items():
+        if agent in metadata_only or ".dreams" in path.parts:
+            continue
+        try:
+            stat = path.stat()
+        except OSError as exc:
+            add_issue(issues, f"unreadable memory or decision file {path}: {exc}")
+            continue
+        file_id = (agent, stat.st_dev, stat.st_ino)
+        if file_id in seen_files:
+            continue
+        seen_files.add(file_id)
+        agents_read.add(agent)
+        facts = dated_facts(path, issues)
+        evidence[agent].extend(facts)
+        is_diary = path.name.lower() in ("decisions.md", "dreams.md") or "decisions" in path.parent.parts
+        if not is_diary and not ISO_DAY.search(path.stem):
+            durable_agents.add(agent)
+            targets[agent].extend(facts)
+
+    findings = []
+    for agent, facts in sorted(targets.items()):
+        by_key = defaultdict(list)
+        for fact in evidence[agent] + config_facts:
+            by_key[fact["key"]].append(fact)
+        for fact in facts:
+            later = [item for item in by_key[fact["key"]] if item["date"] > fact["date"]]
+            if not later:
+                continue
+            latest = max(item["date"] for item in later)
+            current = [item for item in later if item["date"] == latest]
+            if len({item["value"] for item in current}) != 1:
+                continue
+            # Reused labels such as "status" can describe unrelated events.
+            # Require explicit supersession or a current config value.
+            for replacement in current:
+                if (replacement["supersedes"] and replacement["value"] != fact["value"]
+                        and replacement["old"] in (None, fact["value"])):
+                    findings.append({"agent": agent, "memory": fact, "evidence": replacement})
+                    break
+    known_agents = set(workspaces) | agents_read
+    return findings, {
+        "files_seen": len(seen_files),
+        "agents_scanned": sorted(agents_read),
+        "agents_without_durable_memory": sorted(known_agents - durable_agents - excluded - metadata_only),
+    }, issues
+
+
+def stale_memory_candidate(findings: list[dict]) -> dict:
+    key = "stale-memory:" + make_fingerprint("\n".join(sorted(
+        f"{item['agent']}:{item['memory']['text']}:{item['evidence']['text']}" for item in findings
+    )))
+    lines = ["Review these potential contradictions and decide which memory statements to keep or remove."]
+    for item in findings[:MAX_STALE_FINDINGS]:
+        memory, evidence = item["memory"], item["evidence"]
+        lines.extend([
+            "",
+            f"- **{item['agent']}** · {memory['date']} PT · `{memory['source']}`",
+            f"  - Memory: {memory['text'].strip()}",
+            f"  - Newer evidence · {evidence['date']} PT · `{evidence['source']}`: {evidence['text'].strip()}",
+        ])
+    if len(findings) > MAX_STALE_FINDINGS:
+        lines.append(f"\nSee the full local report for the remaining {len(findings) - MAX_STALE_FINDINGS} findings.")
+    return finding_candidate("stale_memory", "stale memory", key, len(findings),
+                             "Weekly agent review: stale memory candidates", "\n".join(lines))
+
+
+def add_failure(bucket: dict, event: dict, include_message: bool = True) -> None:
+    bucket["count"] += 1
+    message = event["error_msg"]
+    if include_message and message and message not in bucket["errors"] and len(bucket["errors"]) < MAX_ERRORS_PER_TOOL:
+        bucket["errors"].append(message)
+    if len(bucket["evidence"]) < MAX_ERRORS_PER_TOOL:
+        bucket["evidence"].append({
+            "date": event["ts"].astimezone(PACIFIC).date().isoformat(),
+            "source": event["location"],
+        })
 
 
 def main() -> None:
@@ -947,8 +1278,8 @@ def main() -> None:
     since = now - timedelta(days=parsed.days)
     state_file = Path(parsed.state_file).expanduser()
 
-    tool_errors = defaultdict(lambda: {"count": 0, "errors": []})
-    cron_sessions_with_errors = defaultdict(lambda: {"count": 0, "errors": []})
+    tool_errors = defaultdict(lambda: {"count": 0, "errors": [], "evidence": []})
+    cron_sessions_with_errors = defaultdict(lambda: {"count": 0, "errors": [], "evidence": []})
     all_cron_sessions = set()
     cron_sessions_errored = set()
 
@@ -966,6 +1297,8 @@ def main() -> None:
         )
 
     for event in events:
+        if event["event_type"] == "manual_routine":
+            continue
         if event["agent"] in metadata_only:
             metadata_only_errors[event["agent"]][event["event_type"]] += 1
             continue
@@ -973,38 +1306,27 @@ def main() -> None:
         if event["is_cron"]:
             all_cron_sessions.add(session_key)
 
-        if event["event_type"] in ("tool.error", "tool.failed"):
-            tool_name = event["tool_name"]
-            tool_errors[tool_name]["count"] += 1
-            if len(tool_errors[tool_name]["errors"]) < MAX_ERRORS_PER_TOOL:
-                msg = event["error_msg"]
-                if msg and msg not in tool_errors[tool_name]["errors"]:
-                    tool_errors[tool_name]["errors"].append(msg)
+        is_tool_error = event["event_type"] in ("tool.error", "tool.failed")
+        if is_tool_error:
+            add_failure(tool_errors[event["tool_name"]], event)
+        if event["is_cron"] and event["event_type"] != "session.seen":
+            cron_sessions_errored.add(session_key)
+            add_failure(cron_sessions_with_errors[session_key], event, include_message=is_tool_error)
 
-            if event["is_cron"]:
-                cron_sessions_errored.add(session_key)
-                cron_sessions_with_errors[session_key]["count"] += 1
-                if len(cron_sessions_with_errors[session_key]["errors"]) < MAX_ERRORS_PER_TOOL:
-                    msg = event["error_msg"]
-                    if msg and msg not in cron_sessions_with_errors[session_key]["errors"]:
-                        cron_sessions_with_errors[session_key]["errors"].append(msg)
-
-        elif event["event_type"] in ("session.error", "session.timeout", "run.error", "run.timeout"):
-            if event["is_cron"]:
-                cron_sessions_errored.add(session_key)
-                cron_sessions_with_errors[session_key]["count"] += 1
-
-    raw_flags, memory_stats, memory_issues = scan_memory_files(since, excluded | metadata_only)
+    config_path = OPENCLAW_DIR / "openclaw.json"
+    config, config_date, config_issues = read_review_config(config_path)
+    workspaces = configured_workspaces(config)
+    raw_flags, memory_stats, memory_issues = scan_memory_files(since, excluded | metadata_only, workspaces)
 
     # Deduplicate and trim
     seen_lines = set()
     memory_flags = []
-    for agent, date_str, line in raw_flags:
+    for agent, date_str, line, source in raw_flags:
         key = line.lower()
         if key in seen_lines:
             continue
         seen_lines.add(key)
-        memory_flags.append(f"[{agent}/{date_str}] {line}")
+        memory_flags.append(f"[{agent}/{date_str} · {source}] {line}")
         if len(memory_flags) >= MAX_MEMORY_FLAGS:
             break
 
@@ -1030,6 +1352,13 @@ def main() -> None:
                 ),
             })
     issue_candidates.sort(key=lambda item: item["count"], reverse=True)
+    proposals = find_skill_proposals(events)
+    stale_memory, stale_stats, stale_issues = compare_memory(
+        config_path, config, config_date, workspaces, excluded, metadata_only,
+    )
+    if stale_memory:
+        issue_candidates.insert(0, stale_memory_candidate(stale_memory))
+    issue_candidates.extend(proposals)
     state = load_fingerprint_state(state_file)
     sync_fingerprint_state(state=state, candidates=issue_candidates, now=now)
     issue_filing = maybe_file_issues(
@@ -1063,11 +1392,14 @@ def main() -> None:
             "ok_sessions": total_cron - errored_cron,
         },
         "memory_flags": memory_flags,
+        "skill_proposals": proposals,
+        "stale_memory": stale_memory,
         "source_health": {
             "trajectory_scan": trajectory_stats,
             "sqlite_session_scan": sqlite_stats,
             "memory_scan": memory_stats,
-            "issues": trajectory_issues + sqlite_issues + memory_issues,
+            "stale_memory_scan": stale_stats,
+            "issues": trajectory_issues + sqlite_issues + memory_issues + config_issues + stale_issues,
         },
         "issue_candidates": issue_candidates,
         "issue_filing": issue_filing,
