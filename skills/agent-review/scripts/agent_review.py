@@ -92,6 +92,10 @@ DEFAULT_ISSUE_LABELS = ["agent-review", "auto-filed"]
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Extract weekly agent review diagnostics.")
+    parser.add_argument(
+        "--metadata-only-agent", action="append", default=[],
+        help="Count failures by agent and error type without excerpts or memory. Repeat for multiple agents.",
+    )
     parser.add_argument("--exclude-agent", action="append", default=[], help="Skip this agent before reading session or memory content. Repeat for multiple agents.")
     parser.add_argument(
         "--days",
@@ -382,6 +386,8 @@ def maybe_file_issues(
             labels=DEFAULT_ISSUE_LABELS,
         )
         if not ok:
+            if item["kind"] == "metadata_only_error":
+                payload = "issue_create_failed"
             result["errors"].append({"fingerprint": fp, "error": payload})
             entry["last_issue_attempt_at"] = now_iso
             entry["last_issue_attempt_error"] = payload
@@ -428,6 +434,7 @@ def _parse_legacy_session_file(
     since_ts: datetime,
     stats: dict,
     issues: list[str],
+    metadata_only: bool = False,
 ) -> list[dict]:
     """
     Parse a legacy per-session JSONL file (*.jsonl.deleted.* or *.jsonl.reset.*).
@@ -461,7 +468,8 @@ def _parse_legacy_session_file(
             )
         except (subprocess.CalledProcessError, FileNotFoundError) as exc:
             stats["files_unreadable"] += 1
-            add_issue(issues, f"unreadable trajectory file {path}: {exc}")
+            if not metadata_only:
+                add_issue(issues, f"unreadable trajectory file {path}: {exc}")
             return events
         raw_lines: list[str] = result.stdout.decode("utf-8", errors="replace").splitlines()
     else:
@@ -469,7 +477,8 @@ def _parse_legacy_session_file(
             handle = path.open(encoding="utf-8", errors="replace")
         except OSError as exc:
             stats["files_unreadable"] += 1
-            add_issue(issues, f"unreadable trajectory file {path}: {exc}")
+            if not metadata_only:
+                add_issue(issues, f"unreadable trajectory file {path}: {exc}")
             return events
         with handle:
             raw_lines = handle.readlines()
@@ -495,6 +504,7 @@ def _parse_legacy_session_file(
         since_ts=since_ts,
         stats=stats,
         issues=issues,
+        metadata_only=metadata_only,
     )
 
 
@@ -506,6 +516,7 @@ def _parse_session_records(
     stats: dict,
     issues: list[str],
     session_key_hint: str = "",
+    metadata_only: bool = False,
 ) -> list[dict]:
     """
     Extract error events from one session's transcript records, in order.
@@ -535,11 +546,23 @@ def _parse_session_records(
                 ts = ts.replace(tzinfo=timezone.utc)
         except (TypeError, ValueError):
             stats["invalid_timestamps"] += 1
-            if stats["invalid_timestamps"] <= MAX_DIAGNOSTIC_ISSUES:
+            if not metadata_only and stats["invalid_timestamps"] <= MAX_DIAGNOSTIC_ISSUES:
                 add_issue(issues, f"invalid timestamp in {location}: {ts_str!r}")
             continue
 
         record_type = d.get("type", "")
+        if metadata_only:
+            if ts < since_ts:
+                continue
+            if record_type == "message":
+                msg = d.get("message")
+                if not isinstance(msg, dict) or msg.get("role") != "toolResult" or not _is_tool_error(msg):
+                    continue
+                record_type = "tool.error"
+            if record_type in ("tool.error", "tool.failed", "session.error", "session.timeout", "run.error", "run.timeout"):
+                events.append({"agent": agent, "event_type": record_type})
+            continue
+
         if ts >= since_ts:
             last_in_window = ts
 
@@ -660,7 +683,11 @@ def _parse_session_records(
     return events
 
 
-def parse_trajectories(since_ts: datetime, excluded: frozenset[str] = frozenset()) -> tuple[list[dict], dict, list[str]]:
+def parse_trajectories(
+    since_ts: datetime,
+    excluded: frozenset[str] = frozenset(),
+    metadata_only: frozenset[str] = frozenset(),
+) -> tuple[list[dict], dict, list[str]]:
     """
     Scan all trajectory JSONL files.
 
@@ -710,7 +737,9 @@ def parse_trajectories(since_ts: datetime, excluded: frozenset[str] = frozenset(
                 agent = "unknown"
             all_paths.append((path, agent))
 
+    metadata_only_files = defaultdict(int)
     for path, agent in all_paths:
+        files_before = stats["files_read"]
         stats["files_seen"] += 1
         file_events = _parse_legacy_session_file(
             path=path,
@@ -718,8 +747,14 @@ def parse_trajectories(since_ts: datetime, excluded: frozenset[str] = frozenset(
             since_ts=since_ts,
             stats=stats,
             issues=issues,
+            metadata_only=agent in metadata_only,
         )
+        if agent in metadata_only:
+            metadata_only_files[agent] += stats["files_read"] - files_before
         events.extend(file_events)
+
+    if metadata_only:
+        stats["metadata_only_files_read"] = dict(metadata_only_files)
 
     if stats["files_seen"] > 0 and len(events) == 0:
         add_issue(
@@ -748,7 +783,11 @@ def _decode_transcript_row(event_json: str | None, event_zstd: bytes | None) -> 
     return record if isinstance(record, dict) else None
 
 
-def parse_sqlite_sessions(since_ts: datetime, excluded: frozenset[str] = frozenset()) -> tuple[list[dict], dict, list[str]]:
+def parse_sqlite_sessions(
+    since_ts: datetime,
+    excluded: frozenset[str] = frozenset(),
+    metadata_only: frozenset[str] = frozenset(),
+) -> tuple[list[dict], dict, list[str]]:
     """
     Scan the per-agent SQLite session stores used since OpenClaw 2026.9.x.
 
@@ -772,6 +811,7 @@ def parse_sqlite_sessions(since_ts: datetime, excluded: frozenset[str] = frozens
     since_ms = int(since_ts.timestamp() * 1000)
     have_zstd = shutil.which("zstd") is not None
 
+    metadata_only_databases = []
     for db_path in sorted(AGENTS_DIR.glob("*/agent/openclaw-agent.sqlite")):
         agent = db_path.relative_to(AGENTS_DIR).parts[0]
         if agent in excluded:
@@ -781,7 +821,8 @@ def parse_sqlite_sessions(since_ts: datetime, excluded: frozenset[str] = frozens
             conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10)
         except sqlite3.Error as exc:
             stats["databases_unreadable"] += 1
-            add_issue(issues, f"unreadable session database {db_path}: {exc}")
+            if agent not in metadata_only:
+                add_issue(issues, f"unreadable session database {db_path}: {exc}")
             continue
         try:
             session_rows = conn.execute(
@@ -819,15 +860,21 @@ def parse_sqlite_sessions(since_ts: datetime, excluded: frozenset[str] = frozens
                         stats=stats,
                         issues=issues,
                         session_key_hint=session_key or "",
+                        metadata_only=agent in metadata_only,
                     )
                 )
             stats["databases_read"] += 1
+            if agent in metadata_only:
+                metadata_only_databases.append(agent)
         except sqlite3.Error as exc:
             stats["databases_unreadable"] += 1
-            add_issue(issues, f"failed reading session database {db_path}: {exc}")
+            if agent not in metadata_only:
+                add_issue(issues, f"failed reading session database {db_path}: {exc}")
         finally:
             conn.close()
 
+    if metadata_only:
+        stats["metadata_only_databases_read"] = metadata_only_databases
     if stats["compressed_events"] and not have_zstd:
         add_issue(issues, f"zstd not installed — skipped {stats['compressed_events']} compressed transcript events")
 
@@ -900,6 +947,7 @@ def scan_memory_files(since_ts: datetime, excluded: frozenset[str] = frozenset()
 def main() -> None:
     parsed = parse_args()
     excluded = frozenset(parsed.exclude_agent)
+    metadata_only = frozenset(parsed.metadata_only_agent) - excluded
     now = datetime.now(tz=timezone.utc)
     since = now - timedelta(days=parsed.days)
     state_file = Path(parsed.state_file).expanduser()
@@ -909,8 +957,9 @@ def main() -> None:
     all_cron_sessions = set()
     cron_sessions_errored = set()
 
-    events, trajectory_stats, trajectory_issues = parse_trajectories(since, excluded)
-    sqlite_events, sqlite_stats, sqlite_issues = parse_sqlite_sessions(since, excluded)
+    metadata_only_errors = {agent: defaultdict(int) for agent in sorted(metadata_only)}
+    events, trajectory_stats, trajectory_issues = parse_trajectories(since, excluded, metadata_only)
+    sqlite_events, sqlite_stats, sqlite_issues = parse_sqlite_sessions(since, excluded, metadata_only)
     events.extend(sqlite_events)
     if sqlite_stats["events_read"]:
         # Legacy JSONL files are pre-migration archives; finding nothing recent
@@ -922,6 +971,9 @@ def main() -> None:
         )
 
     for event in events:
+        if event["agent"] in metadata_only:
+            metadata_only_errors[event["agent"]][event["event_type"]] += 1
+            continue
         session_key = event["session_key"]
         if event["is_cron"]:
             all_cron_sessions.add(session_key)
@@ -947,7 +999,7 @@ def main() -> None:
                 cron_sessions_errored.add(session_key)
                 cron_sessions_with_errors[session_key]["count"] += 1
 
-    raw_flags, memory_stats, memory_issues = scan_memory_files(since, excluded)
+    raw_flags, memory_stats, memory_issues = scan_memory_files(since, excluded | metadata_only)
 
     # Deduplicate and trim
     seen_lines = set()
@@ -965,6 +1017,24 @@ def main() -> None:
     errored_cron = len(cron_sessions_errored)
 
     issue_candidates = build_issue_candidates(tool_errors, cron_sessions_with_errors)
+    for agent, error_counts in metadata_only_errors.items():
+        for error_type, count in sorted(error_counts.items()):
+            key = f"metadata-only:{agent}:{error_type}"
+            issue_candidates.append({
+                "fingerprint": make_fingerprint(key),
+                "fingerprint_material": key,
+                "kind": "metadata_only_error",
+                "name": agent,
+                "count": count,
+                "exemplar_error": error_type,
+                "title": f"Recurring {error_type} for {agent}",
+                "body": (
+                    f"- Agent: `{agent}`\n"
+                    f"- Error type: `{error_type}`\n"
+                    f"- Weekly occurrences: {count}"
+                ),
+            })
+    issue_candidates.sort(key=lambda item: item["count"], reverse=True)
     state = load_fingerprint_state(state_file)
     sync_fingerprint_state(state=state, candidates=issue_candidates, now=now)
     issue_filing = maybe_file_issues(
@@ -1013,6 +1083,9 @@ def main() -> None:
             "known_fingerprints": len(state["fingerprints"]),
         },
     }
+
+    if metadata_only:
+        output["metadata_only_errors"] = metadata_only_errors
 
     report_dir = Path(parsed.output_dir).expanduser()
     report_dir.mkdir(parents=True, exist_ok=True)
