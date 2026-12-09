@@ -37,6 +37,6 @@
     }
   },
   "dependencies": {
-    "carapace-plugin-sdk": "^3.3.0"
+    "carapace-plugin-sdk": "^3.4.0"
   }
 }

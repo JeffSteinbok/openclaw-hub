@@ -18,7 +18,7 @@
     "@openclaw/mail-action-usps": "*",
     "carapace-mail-runtime": "github:JeffSteinbok/carapace-mail-runtime#774318f",
     "carapace-package-tracking": "github:JeffSteinbok/carapace-package-tracking#a7fa86aed17709f591901965c45b1a5045904a7d",
-    "mailparser": "^3.15.1"
+    "mailparser": "^3.15.2"
   },
   "devDependencies": {
     "@types/mailparser": "^3.9.0",

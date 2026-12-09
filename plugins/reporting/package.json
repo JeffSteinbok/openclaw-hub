@@ -19,7 +19,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "carapace-plugin-sdk": "^3.0.1"
+    "carapace-plugin-sdk": "^3.4.0"
   },
   "devDependencies": {
     "@types/node": "^26.1.1",
