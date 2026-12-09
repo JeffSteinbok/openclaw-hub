@@ -224,8 +224,13 @@ def save_fingerprint_state(path: Path, data: dict[str, Any]) -> None:
     temp_path.replace(path)
 
 
+def safe_reference(value: str, limit: int = 220) -> str:
+    """Keep identifiers and paths literal when publishing citations."""
+    return re.sub(r"[^a-zA-Z0-9_.:/#@+ -]", "_", value)[:limit]
+
+
 def error_citations(payload: dict) -> str:
-    return "".join(f"\n- Evidence ({item['date']} PT): `{item['source']}`"
+    return "".join(f"\n- Evidence ({item['date']} PT) · `{safe_reference(item['agent'])}` · `{safe_reference(item['source'])}`"
                    for item in payload.get("evidence", []))
 
 
@@ -249,13 +254,13 @@ def build_issue_candidates(
                 "name": tool_name,
                 "count": count,
                 "exemplar_error": exemplar,
-                "title": f"Recurring tool failure: {tool_name}",
+                "title": f"Recurring tool failure: {safe_reference(tool_name, 80)}",
                 "body": (
                     "Automated finding from weekly agent review.\n\n"
                     f"- Category: tool error\n"
-                    f"- Tool: `{tool_name}`\n"
+                    f"- Tool: `{safe_reference(tool_name, 80)}`\n"
                     f"- Weekly occurrences: {count}\n"
-                    f"- Example error: `{exemplar}`\n\n"
+                    "\n"
                     "This was auto-filed because the issue recurred above the configured threshold."
                     + error_citations(payload)
                 ),
@@ -276,13 +281,13 @@ def build_issue_candidates(
                 "name": session_key,
                 "count": count,
                 "exemplar_error": exemplar,
-                "title": f"Recurring cron failure: {session_key}",
+                "title": f"Recurring cron failure: {safe_reference(session_key, 160)}",
                 "body": (
                     "Automated finding from weekly agent review.\n\n"
                     f"- Category: cron error\n"
-                    f"- Session key: `{session_key}`\n"
+                    f"- Session key: `{safe_reference(session_key)}`\n"
                     f"- Weekly occurrences: {count}\n"
-                    f"- Example error: `{exemplar}`\n\n"
+                    "\n"
                     "This was auto-filed because the issue recurred above the configured threshold."
                     + error_citations(payload)
                 ),
@@ -675,7 +680,7 @@ def _parse_session_records(
 
             if role == "toolResult" and manual_turn and ts >= since_ts:
                 name = msg.get("toolName")
-                if _is_tool_error(msg) or not isinstance(name, str) or not re.fullmatch(r"[\w.-]{1,80}", name):
+                if _is_tool_error(msg) or not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,80}", name):
                     failed_turn = True
                 elif len(turn_tools) <= 8:
                     turn_tools.append((name, ts, location))
@@ -1061,8 +1066,8 @@ def find_skill_proposals(events: list[dict]) -> list[dict]:
     for tools, examples in sorted(qualified.items()):
         name = " → ".join(tools)
         citations = "\n".join(
-            f"- {event['date']} PT · {event['agent']} · session `{event['session_id']}` · "
-            f"`{event['source']}`"
+            f"- {event['date']} PT · `{safe_reference(event['agent'])}` · session `{safe_reference(event['session_id'])}` · "
+            f"`{safe_reference(event['source'])}`"
             for event in examples[:14]
         )
         steps = "\n".join(f"{i}. Run `{tool}`." for i, tool in enumerate(tools, 1))
@@ -1085,6 +1090,8 @@ def find_skill_proposals(events: list[dict]) -> list[dict]:
 
 
 ISO_DAY = re.compile(r"\b20\d{2}-\d{2}-\d{2}\b")
+DATED_PREFIX = re.compile(r"^(20\d{2}-\d{2}-\d{2})\s*[:—-]\s*")
+PROVENANCE = re.compile(r"\s*\[(?:source|evidence):[^\]]+\]\s*$", re.I)
 FACT = re.compile(r"(?P<key>[\w.][\w. /()-]{1,79}?)(?:\s*:\s+|\s+=\s+|\s+is\s+)(?P<value>.+)", re.I)
 REPLACEMENT = re.compile(r"(?P<key>.+?) (?:changed|switched) from (?P<old>.+?) to (?P<value>.+)", re.I)
 WAS = re.compile(r"(?P<value>.+?)\s*\(was (?P<old>.+?)\)$", re.I)
@@ -1101,13 +1108,12 @@ def fact_value(text: str) -> str:
 
 def dated_facts(path: Path, issues: list[str]) -> list[dict]:
     try:
-        fallback = datetime.fromtimestamp(path.stat().st_mtime, PACIFIC).date().isoformat()
         lines = path.read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeError) as exc:
         add_issue(issues, f"unreadable memory or decision file {path}: {exc}")
         return []
-    file_date = ISO_DAY.fullmatch(path.stem)
-    default_date = file_date.group() if file_date else fallback
+    file_date = ISO_DAY.match(path.stem)
+    default_date = file_date.group() if file_date else None
     section_date = default_date
     facts = []
     in_code = False
@@ -1117,16 +1123,18 @@ def dated_facts(path: Path, issues: list[str]) -> list[dict]:
             in_code = not in_code
         if in_code:
             continue
-        date = ISO_DAY.search(line)
-        if stripped.startswith("#"):
-            section_date = date.group() if date else default_date
+        statement = PROVENANCE.sub("", stripped)
+        if statement.startswith("#"):
+            heading_date = ISO_DAY.search(statement)
+            section_date = heading_date.group() if heading_date else default_date
             continue
-        statement = stripped.lstrip("-*• ").strip()
-        statement = re.sub(r"^20\d{2}-\d{2}-\d{2}\s*[:—-]\s*", "", statement)
-        # Separate provenance markers from the assertion's value.
-        statement = re.sub(r"\s*\[(?:source|evidence):[^\]]+\]\s*$", "", statement, flags=re.I)
+        statement = statement.lstrip("-*• ").strip()
+        explicit_date = DATED_PREFIX.match(statement)
+        if explicit_date:
+            statement = statement[explicit_date.end():]
+        date = explicit_date[1] if explicit_date else section_date
         match = REPLACEMENT.fullmatch(statement) or FACT.fullmatch(statement)
-        if not match or len(statement) > 400:
+        if not date or not match or len(statement) > 400:
             continue
         key = fact_value(match["key"])
         value = match["value"].rstrip(".")
@@ -1137,7 +1145,7 @@ def dated_facts(path: Path, issues: list[str]) -> list[dict]:
         facts.append({
             "key": key, "value": fact_value(re.sub(r"^now ", "", value, flags=re.I)),
             "old": fact_value(old) if old else None, "supersedes": supersedes,
-            "date": date.group() if date else section_date,
+            "date": date,
             "text": line, "source": f"{path}:{number}",
         })
     return facts
@@ -1207,7 +1215,7 @@ def compare_memory(
         facts = dated_facts(path, issues)
         evidence[agent].extend(facts)
         is_diary = path.name.lower() in ("decisions.md", "dreams.md") or "decisions" in path.parent.parts
-        if not is_diary and not ISO_DAY.search(path.stem):
+        if not is_diary and not ISO_DAY.match(path.stem):
             durable_agents.add(agent)
             targets[agent].extend(facts)
 
@@ -1248,9 +1256,9 @@ def stale_memory_candidate(findings: list[dict]) -> dict:
         memory, evidence = item["memory"], item["evidence"]
         lines.extend([
             "",
-            f"- **{item['agent']}** · {memory['date']} PT · `{memory['source']}`",
-            f"  - Memory: {memory['text'].strip()}",
-            f"  - Newer evidence · {evidence['date']} PT · `{evidence['source']}`: {evidence['text'].strip()}",
+            f"- `{safe_reference(item['agent'])}` · Potentially superseded memory",
+            f"  - Memory · {memory['date']} PT · `{safe_reference(memory['source'])}`",
+            f"  - Newer evidence · {evidence['date']} PT · `{safe_reference(evidence['source'])}`",
         ])
     if len(findings) > MAX_STALE_FINDINGS:
         lines.append(f"\nSee the full local report for the remaining {len(findings) - MAX_STALE_FINDINGS} findings.")
@@ -1267,6 +1275,7 @@ def add_failure(bucket: dict, event: dict, include_message: bool = True) -> None
         bucket["evidence"].append({
             "date": event["ts"].astimezone(PACIFIC).date().isoformat(),
             "source": event["location"],
+            "agent": event["agent"],
         })
 
 

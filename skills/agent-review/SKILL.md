@@ -109,9 +109,10 @@ open or declined proposal is skipped. A proposal never installs a skill.
 Stale-memory candidates cover `MEMORY.md` and undated durable Markdown in each
 workspace's `memory/` directory. The scanner compares named facts with explicit
 later replacements in memory or decision notes and a small set of named
-OpenClaw settings. It uses dates in the notes when available and file
-modification dates otherwise. The report includes each memory line and its
-newer evidence. The scanner can file a single summary issue per run for human
+OpenClaw settings. It dates notes by an explicit prefix, heading, or filename
+and uses the config file modification date for the current settings. The
+local report includes each memory line and its newer evidence. GitHub issues
+use sanitized descriptions and dated citations. The scanner can file a single summary issue per run for human
 review, and it never writes to memory.
 
 ## Synthesis & delivery (agent steps)

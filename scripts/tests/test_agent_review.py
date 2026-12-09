@@ -204,8 +204,31 @@ class WeeklyFindingsTest(unittest.TestCase):
             self.assertIn("openclaw.json#gateway.mode", stale["gateway.mode"]["evidence"]["source"])
             self.assertEqual(stale["active release"]["evidence"]["date"], "2025-01-04")
             [summary] = [item for item in report["issue_candidates"] if item["kind"] == "stale_memory"]
-            self.assertNotIn("NEVER-EXPORT-ME", summary["body"])
+            self.assertNotIn("Preferred format", summary["body"])
+            self.assertNotIn("Active release changed", summary["body"])
+            self.assertIn("DECISIONS.md:2", summary["body"])
+            self.assertIn("2025-01-03", summary["body"])
+            self.assertIn("Preferred format", stale["preferred format"]["memory"]["text"])
+            issue_text = "\n".join(item["body"] for item in report["issue_candidates"])
+            self.assertIn("NEVER-EXPORT-ME", report["tool_errors"]["list"]["errors"])
+            self.assertNotIn("never-export-me", issue_text.casefold())
             self.assertEqual({path: path.read_bytes() for path in source_files}, original)
+
+    def test_fact_dates_ignore_values_and_citations(self):
+        review = load_review_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            note = Path(tmp) / "2025-01-01-decisions.md"
+            note.write_text(
+                "- Format is now JSON (was CSV) [source: 2025-04-01.md]\n"
+                "## Decisions from 2025-01-02\n"
+                "- Review date is now 2025-05-01\n"
+                "- 2025-01-03: Review date is now 2025-06-01\n"
+            )
+            issues = []
+            facts = review.dated_facts(note, issues)
+        self.assertEqual(issues, [])
+        self.assertEqual([fact["date"] for fact in facts],
+                         ["2025-01-01", "2025-01-02", "2025-01-03"])
 
     def test_routine_dates_follow_pacific_midnight(self):
         review = load_review_module()
@@ -225,8 +248,8 @@ class WeeklyFindingsTest(unittest.TestCase):
                 records, "root", session, datetime(2026, 12, 1, tzinfo=timezone.utc), {}, [],
             ))
         [proposal] = review.find_skill_proposals(events)
-        self.assertIn("2026-12-01 PT · root · session `session-0`", proposal["body"])
-        self.assertIn("2026-12-02 PT · root · session `session-1`", proposal["body"])
+        self.assertIn("2026-12-01 PT · `root` · session `session-0`", proposal["body"])
+        self.assertIn("2026-12-02 PT · `root` · session `session-1`", proposal["body"])
 
     def test_issue_queue_honors_caps_and_duplicate_status(self):
         review = load_review_module()
