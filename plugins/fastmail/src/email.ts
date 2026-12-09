@@ -419,6 +419,80 @@ export interface SendArgs {
   headers?: Record<string, string>;
 }
 
+async function submitEmail(
+  cfg: FastmailConfig,
+  recipients: string[],
+  email: Record<string, unknown>,
+): Promise<void> {
+  const result = await jmap(cfg.jmapToken, [
+    ["Email/set", { accountId: cfg.accountId, create: { e: email } }, "create"],
+    buildSubmitCall(cfg, "#e", recipients),
+  ]);
+  checkJmapResponse(result);
+}
+
+export async function cmdForward(
+  cfg: FastmailConfig,
+  args: { id: string; to: string; account_id?: string },
+): Promise<string> {
+  if (typeof args.to !== "string" || !/^[^\s@,;<>"]+@[^\s@,;<>"]+$/u.test(args.to)) {
+    throw new Error("Provide one recipient email address.");
+  }
+  const sourceAccountId = args.account_id || cfg.accountId;
+  const original = await jmap(cfg.jmapToken, [
+    ["Email/get", {
+      accountId: sourceAccountId,
+      ids: [args.id],
+      properties: ["blobId", "subject", "from", "to", "sentAt"],
+    }, "original"],
+  ]);
+  checkJmapResponse(original);
+  const [email] = (original.methodResponses[0][1].list ?? []) as Array<{
+    blobId?: string;
+    subject?: string | null;
+    from?: Array<{ email: string }> | null;
+    to?: Array<{ email: string }> | null;
+    sentAt?: string | null;
+  }>;
+  if (!email?.blobId) throw new Error("Original message or message blob not found.");
+
+  let blobId = email.blobId;
+  if (sourceAccountId !== cfg.accountId) {
+    const copy = await jmap(cfg.jmapToken, [
+      ["Blob/copy", { fromAccountId: sourceAccountId, accountId: cfg.accountId, blobIds: [blobId] }, "copy"],
+    ]);
+    checkJmapResponse(copy);
+    const copied = copy.methodResponses[0][1].copied as Record<string, string> | null;
+    if (!copied?.[blobId]) throw new Error("Could not copy the original message to the sending account.");
+    blobId = copied[blobId];
+  }
+
+  const subject = (email.subject || "(no subject)").replace(/[\r\n]+/g, " ");
+  const header = [
+    "---------- Forwarded message ----------",
+    `From: ${email.from?.map(({ email }) => email).join(", ") ?? ""}`,
+    `Date: ${email.sentAt ?? ""}`,
+    `Subject: ${subject}`,
+    `To: ${email.to?.map(({ email }) => email).join(", ") ?? ""}`,
+  ].join("\n");
+
+  await submitEmail(cfg, [args.to], {
+    mailboxIds: { [cfg.draftsId]: true },
+    from: [{ name: cfg.fromName, email: cfg.fromEmail }],
+    to: [{ email: args.to }],
+    subject: `Fwd: ${subject}`,
+    bodyStructure: {
+      type: "multipart/mixed",
+      subParts: [
+        { type: "text/plain", partId: "1" },
+        { type: "message/rfc822", blobId, disposition: "attachment", name: "forwarded-message.eml" },
+      ],
+    },
+    bodyValues: { "1": { value: header } },
+  });
+  return "✓ Forwarded the original message.";
+}
+
 export async function cmdSend(cfg: FastmailConfig, args: SendArgs): Promise<string> {
   const extraHeaders = validateCustomHeaders(args.headers);
   const toList = Array.isArray(args.to) ? args.to : [args.to];
@@ -468,11 +542,7 @@ export async function cmdSend(cfg: FastmailConfig, args: SendArgs): Promise<stri
       emailObj[`header:${name}:asRaw`] = ` ${value}`;
     }
 
-    const result = await jmap(cfg.jmapToken, [
-      ["Email/set", { accountId: cfg.accountId, create: { e: emailObj } }, "create"],
-      buildSubmitCall(cfg, "#e", recipients),
-    ]);
-    checkJmapResponse(result);
+    await submitEmail(cfg, recipients, emailObj);
   } else {
     // MIME path for attachments — read files
     const { readFile } = await import("node:fs/promises");

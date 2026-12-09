@@ -151,6 +151,42 @@ describe("cmdRead()", () => {
     expect(output).toContain("ID:      r1");
   });
 
+  it("uses decoded HTML when the plain-text alternative is empty and lists attachments", async () => {
+    mockFetch.mockResolvedValueOnce(makeJmapResponse(["Email/get", { list: [{
+      textBody: [{ partId: "1", type: "text/plain" }],
+      htmlBody: [{ partId: "2", type: "text/html", charset: "windows-1252" }],
+      bodyValues: {
+        "1": { value: "" },
+        "2": { value: "<p>Café &amp; tea</p>" },
+      },
+      attachments: [{ name: "example.pdf", type: "application/pdf", size: 42, blobId: "file-blob" }],
+      preview: "Preview only",
+    }] }, "g"]));
+    const { cmdRead } = await import("../src/search.js");
+    const output = await cmdRead("tok", "acct1", "r1");
+    expect(output).toContain("Café & tea");
+    expect(output).not.toContain("Preview only");
+    expect(output).toContain("example.pdf | application/pdf | 42 bytes | blobId: file-blob");
+    const request = JSON.parse(mockFetch.mock.calls[0][1].body);
+    expect(request.methodCalls[0][1].fetchAllBodyValues).toBe(true);
+  });
+
+  it("uses other inline text parts when the body lists are empty", async () => {
+    mockFetch.mockResolvedValueOnce(makeJmapResponse(["Email/get", { list: [{
+      textBody: [],
+      htmlBody: [],
+      bodyStructure: { type: "multipart/mixed", subParts: [
+        { partId: "1", type: "text/plain", disposition: "attachment" },
+        { partId: "2", type: "text/markdown" },
+      ] },
+      bodyValues: { "1": { value: "Attachment text" }, "2": { value: "Fallback body" } },
+    }] }, "g"]));
+    const { cmdRead } = await import("../src/search.js");
+    const output = await cmdRead("tok", "acct1", "r1");
+    expect(output).toContain("Fallback body");
+    expect(output).not.toContain("Attachment text");
+  });
+
   it("throws on not found", async () => {
     mockFetch.mockResolvedValueOnce(
       makeJmapResponse([

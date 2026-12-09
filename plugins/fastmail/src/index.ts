@@ -1,12 +1,12 @@
 /**
  * FastMail plugin — pure TS-native implementation.
  *
- * Provides 8 tools for email operations (JMAP) and calendar management (CalDAV).
+ * Provides 9 tools for email operations (JMAP) and calendar management (CalDAV).
  */
 
 import { definePlugin } from "carapace-plugin-sdk";
 import { Type } from "@sinclair/typebox";
-import { resolveConfig, cmdInbox, cmdSearch, cmdRead, cmdSend, cmdMeeting, cmdUpdateEvent, cmdDeleteEvent, cmdQueryEvents } from "./handlers.js";
+import { resolveConfig, cmdInbox, cmdSearch, cmdRead, cmdSend, cmdForward, cmdMeeting, cmdUpdateEvent, cmdDeleteEvent, cmdQueryEvents } from "./handlers.js";
 
 export const createEntry = definePlugin({
   id: "fastmail",
@@ -87,6 +87,29 @@ export const createEntry = definePlugin({
             references,
             headers,
           });
+          return { status: "ok", output };
+        } catch (e) {
+          return { error: e instanceof Error ? e.message : String(e) };
+        }
+      },
+    }),
+
+    tool({
+      name: "fastmail_forward",
+      label: "Forward Email",
+      description: "Send an existing Fastmail email to one recipient with the original message and its attachments intact.",
+      parameters: Type.Object({
+        id: Type.String({ description: "JMAP email ID to forward" }),
+        to: Type.String({ description: "One recipient email address" }),
+        account_id: Type.Optional(Type.String({ description: "JMAP source account ID override" })),
+      }),
+      async execute(args, config) {
+        try {
+          const resolvedConfig = resolveConfig({
+            ...config,
+            fromName: config.fromName?.trim() || "OpenClaw Assistant",
+          });
+          const output = await cmdForward(resolvedConfig, args);
           return { status: "ok", output };
         } catch (e) {
           return { error: e instanceof Error ? e.message : String(e) };

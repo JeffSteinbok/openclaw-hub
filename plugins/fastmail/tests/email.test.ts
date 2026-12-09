@@ -47,6 +47,78 @@ function makeJmapOk() {
   };
 }
 
+describe("cmdForward()", () => {
+  const source = {
+    ok: true,
+    json: async () => ({ methodResponses: [
+      ["Email/get", { list: [{ blobId: "original-blob", subject: "Example" }] }, "original"],
+    ] }),
+  };
+
+  it.each([false, true])("attaches the original and uses the configured sender (shared=%s)", async (shared) => {
+    mockFetch.mockResolvedValueOnce(source);
+    if (shared) {
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ methodResponses: [
+          ["Blob/copy", { copied: { "original-blob": "copied-blob" } }, "copy"],
+        ] }),
+      });
+    }
+    mockFetch.mockResolvedValueOnce(makeJmapOk());
+
+    const { cmdForward } = await import("../src/email.js");
+    const to = "recipient@example.com";
+    const account_id = shared ? "shared-account" : undefined;
+    await expect(cmdForward(makeCfg(), { id: "original-id", to, account_id })).resolves.toContain("Forwarded");
+
+    const calls = mockFetch.mock.calls.map(([, options]) => JSON.parse(options.body).methodCalls);
+    expect(calls[0][0][1].accountId).toBe(account_id ?? "acct1");
+    if (shared) {
+      expect(calls[1][0]).toEqual(["Blob/copy", {
+        fromAccountId: "shared-account", accountId: "acct1", blobIds: ["original-blob"],
+      }, "copy"]);
+    }
+    const [[, create], [, submit]] = calls.at(-1);
+    expect(create.accountId).toBe("acct1");
+    expect(create.create.e).toMatchObject({
+      from: [{ email: "sender@example.com" }],
+      to: [{ email: to }],
+      subject: "Fwd: Example",
+      bodyStructure: {
+        type: "multipart/mixed",
+        subParts: [
+          { type: "text/plain", partId: "1" },
+          { type: "message/rfc822", blobId: shared ? "copied-blob" : "original-blob" },
+        ],
+      },
+    });
+    expect(submit.accountId).toBe("acct1");
+    expect(submit.create.s.identityId).toBe("ident1");
+    expect(submit.create.s.envelope.rcptTo).toEqual([{ email: to }]);
+  });
+
+  it("does not submit if the source blob cannot be copied", async () => {
+    mockFetch.mockResolvedValueOnce(source).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ methodResponses: [["Blob/copy", { copied: null }, "copy"]] }),
+    });
+    const { cmdForward } = await import("../src/email.js");
+    await expect(cmdForward(makeCfg(), {
+      id: "original-id", to: "recipient@example.com", account_id: "shared-account",
+    })).rejects.toThrow("Could not copy");
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects multiple recipients before contacting JMAP", async () => {
+    const { cmdForward } = await import("../src/email.js");
+    await expect(cmdForward(makeCfg(), {
+      id: "original-id", to: "a@example.com,b@example.com",
+    })).rejects.toThrow("one recipient");
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+});
+
 describe("cmdSend()", () => {
   it("sends a plain text email via JMAP", async () => {
     mockFetch.mockResolvedValueOnce(makeJmapOk());
