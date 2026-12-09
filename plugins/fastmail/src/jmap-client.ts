@@ -48,6 +48,30 @@ export async function jmap(
 }
 
 /**
+ * Download the original message bytes using Fastmail's advertised blob endpoint.
+ */
+export async function downloadMessageBlob(
+  accountId: string,
+  blobId: string,
+  token: string,
+): Promise<Uint8Array> {
+  const headers = { Authorization: `Bearer ${token}` };
+  const session = await fetch("https://api.fastmail.com/jmap/session", { headers });
+  if (!session.ok) throw new Error(`JMAP session error ${session.status}`);
+  const { downloadUrl } = (await session.json()) as { downloadUrl?: string };
+  if (!downloadUrl) throw new Error("Fastmail did not advertise a blob download URL.");
+
+  const url = downloadUrl
+    .replace("{accountId}", encodeURIComponent(accountId))
+    .replace("{blobId}", encodeURIComponent(blobId))
+    .replace("{name}", "forwarded-message.eml")
+    .replace("{type}", encodeURIComponent("message/rfc822"));
+  const response = await fetch(url, { headers });
+  if (!response.ok) throw new Error(`Original message download error ${response.status}`);
+  return new Uint8Array(await response.arrayBuffer());
+}
+
+/**
  * Upload a blob (e.g. MIME message) to Fastmail's upload endpoint.
  */
 export async function uploadBlob(

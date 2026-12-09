@@ -55,15 +55,21 @@ describe("cmdForward()", () => {
     ] }),
   };
 
+  const rawMime = new TextEncoder().encode("Subject: Example\r\n\r\nSynthetic MIME bytes\r\n");
+  const session = {
+    ok: true,
+    json: async () => ({
+      downloadUrl: "https://files.example.com/{accountId}/{blobId}/{name}?type={type}",
+    }),
+  };
+
   it.each([false, true])("attaches the original and uses the configured sender (shared=%s)", async (shared) => {
     mockFetch.mockResolvedValueOnce(source);
     if (shared) {
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({ methodResponses: [
-          ["Blob/copy", { copied: { "original-blob": "copied-blob" } }, "copy"],
-        ] }),
-      });
+      mockFetch
+        .mockResolvedValueOnce(session)
+        .mockResolvedValueOnce({ ok: true, arrayBuffer: async () => rawMime.buffer })
+        .mockResolvedValueOnce({ ok: true, json: async () => ({ blobId: "uploaded-blob" }) });
     }
     mockFetch.mockResolvedValueOnce(makeJmapOk());
 
@@ -72,14 +78,24 @@ describe("cmdForward()", () => {
     const account_id = shared ? "shared-account" : undefined;
     await expect(cmdForward(makeCfg(), { id: "original-id", to, account_id })).resolves.toContain("Forwarded");
 
-    const calls = mockFetch.mock.calls.map(([, options]) => JSON.parse(options.body).methodCalls);
-    expect(calls[0][0][1].accountId).toBe(account_id ?? "acct1");
+    const first = JSON.parse(mockFetch.mock.calls[0][1].body);
+    expect(first.methodCalls[0][1].accountId).toBe(account_id ?? "acct1");
     if (shared) {
-      expect(calls[1][0]).toEqual(["Blob/copy", {
-        fromAccountId: "shared-account", accountId: "acct1", blobIds: ["original-blob"],
-      }, "copy"]);
+      expect(mockFetch.mock.calls[1][0]).toBe("https://api.fastmail.com/jmap/session");
+      expect(mockFetch.mock.calls[2][0]).toBe(
+        "https://files.example.com/shared-account/original-blob/forwarded-message.eml?type=message%2Frfc822",
+      );
+      expect(mockFetch.mock.calls[3]).toEqual([
+        "https://api.fastmail.com/jmap/upload/acct1/",
+        {
+          method: "POST",
+          headers: { Authorization: "Bearer test-token", "Content-Type": "message/rfc822" },
+          body: rawMime,
+        },
+      ]);
     }
-    const [[, create], [, submit]] = calls.at(-1);
+    const last = JSON.parse(mockFetch.mock.calls.at(-1)![1].body);
+    const [[, create], [, submit]] = last.methodCalls;
     expect(create.accountId).toBe("acct1");
     expect(create.create.e).toMatchObject({
       from: [{ email: "sender@example.com" }],
@@ -89,7 +105,7 @@ describe("cmdForward()", () => {
         type: "multipart/mixed",
         subParts: [
           { type: "text/plain", partId: "1" },
-          { type: "message/rfc822", blobId: shared ? "copied-blob" : "original-blob" },
+          { type: "message/rfc822", blobId: shared ? "uploaded-blob" : "original-blob" },
         ],
       },
     });
@@ -98,16 +114,14 @@ describe("cmdForward()", () => {
     expect(submit.create.s.envelope.rcptTo).toEqual([{ email: to }]);
   });
 
-  it("does not submit if the source blob cannot be copied", async () => {
-    mockFetch.mockResolvedValueOnce(source).mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ methodResponses: [["Blob/copy", { copied: null }, "copy"]] }),
-    });
+  it("does not submit if the source blob cannot be downloaded", async () => {
+    mockFetch.mockResolvedValueOnce(source).mockResolvedValueOnce(session)
+      .mockResolvedValueOnce({ ok: false, status: 404 });
     const { cmdForward } = await import("../src/email.js");
     await expect(cmdForward(makeCfg(), {
       id: "original-id", to: "recipient@example.com", account_id: "shared-account",
-    })).rejects.toThrow("Could not copy");
-    expect(mockFetch).toHaveBeenCalledTimes(2);
+    })).rejects.toThrow("Original message download error 404");
+    expect(mockFetch).toHaveBeenCalledTimes(3);
   });
 
   it("rejects multiple recipients before contacting JMAP", async () => {

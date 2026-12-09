@@ -5,7 +5,7 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { jmap, uploadBlob, checkJmapResponse, MAIL_CAPS } from "./jmap-client.js";
+import { jmap, downloadMessageBlob, uploadBlob, checkJmapResponse, MAIL_CAPS } from "./jmap-client.js";
 import {
   CalDAVClient,
   CalDAVError,
@@ -458,13 +458,11 @@ export async function cmdForward(
 
   let blobId = email.blobId;
   if (sourceAccountId !== cfg.accountId) {
-    const copy = await jmap(cfg.jmapToken, [
-      ["Blob/copy", { fromAccountId: sourceAccountId, accountId: cfg.accountId, blobIds: [blobId] }, "copy"],
-    ]);
-    checkJmapResponse(copy);
-    const copied = copy.methodResponses[0][1].copied as Record<string, string> | null;
-    if (!copied?.[blobId]) throw new Error("Could not copy the original message to the sending account.");
-    blobId = copied[blobId];
+    // Fastmail returns unknownMethod for Blob/copy. Transfer the raw message
+    // bytes through the supported download and upload endpoints instead.
+    const originalBytes = await downloadMessageBlob(sourceAccountId, blobId, cfg.jmapToken);
+    const uploaded = await uploadBlob(cfg.accountId, cfg.jmapToken, originalBytes, "message/rfc822");
+    blobId = uploaded.blobId;
   }
 
   const subject = (email.subject || "(no subject)").replace(/[\r\n]+/g, " ");
