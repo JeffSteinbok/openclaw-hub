@@ -89,6 +89,8 @@ JSON printed to stdout:
   "cron_errors":  { "<job/session key>": { "count": 0, "errors": ["..."] } },
   "cron_stats":   { "total_cron_sessions": 0, "errored_sessions": 0, "ok_sessions": 0 },
   "memory_flags": ["..."],
+  "skill_proposals": [],
+  "stale_memory": [],
   "source_health": { "...": "diagnostics to avoid silent partial scans" },
   "window_days": 7
 }
@@ -96,15 +98,33 @@ JSON printed to stdout:
 
 ---
 
+## Weekly proposal passes
+
+Skill proposals group successful interactive turns by tool sequence. The same
+agent must run the sequence on at least two Pacific calendar dates. The report
+includes session and date citations and an outline for a draft skill. Filing
+uses the existing total run budget and caps new skill proposals at three. An
+open or declined proposal is skipped. A proposal never installs a skill.
+
+Stale-memory candidates cover `MEMORY.md` and undated durable Markdown in each
+workspace's `memory/` directory. The scanner compares named facts with explicit
+later replacements in memory or decision notes and a small set of named
+OpenClaw settings. It dates notes by an explicit prefix, heading, or filename
+and uses the config file modification date for the current settings. The
+local report includes each memory line and its newer evidence. GitHub issues
+use sanitized descriptions and dated citations. The scanner can file a single summary issue per run for human
+review, and it never writes to memory.
+
 ## Synthesis & delivery (agent steps)
 
 The calling cron agent should:
 
 1. Run the script (with `--file-issues` for automated triage) and parse the JSON.
-2. Read the last N days of daily memory files for additional correction/friction context.
+2. Use the dated memory corrections and source references in the report for context.
 3. Synthesize findings into 🔴 Critical / 🟡 High / 🟢 Low buckets plus a cron-health line, and deliver **one** concise message to the configured channel. If nothing is found, send a short "clean week" note.
 4. Mention any newly auto-filed GitHub issues and include their URLs.
-5. Do not auto-commit report files from the cron run.
+5. Include counts for skill proposals and stale-memory findings. The scanner handles issue filing for both.
+6. Do not auto-commit report files from the cron run.
 
 ---
 
@@ -122,8 +142,7 @@ extrapolate, or speculate beyond what those fields contain.
 
 ### Clean-week rule
 
-If `tool_errors`, `cron_errors`, and `memory_flags` are all empty or contain
-only trivial/low-count entries, the synthesis output **must** be a short
+If the scan is healthy and all finding fields are empty or contain only trivial entries, the synthesis output **must** be a short
 "clean week" note. Do not fill the absence of findings with invented
 suggestions.
 
@@ -162,9 +181,11 @@ Only surface a suggestion if it is **directly traceable to a field in the JSON o
 - `tool_errors` — a named tool with `count > 0`
 - `cron_errors` — a named job/session with `count > 0`
 - `memory_flags` — a line from the memory scan
+- `skill_proposals` — a repeated tool routine and its dated session citations
+- `stale_memory` — a durable memory statement and dated newer evidence
 - `source_health.issues` — a diagnostic warning from the scan itself
 
-If `tool_errors`, `cron_errors`, and `memory_flags` are all empty or minimal, the output **must** be a short "clean week" note. Do not invent suggestions to fill space.
+If the scan is healthy and all finding fields are empty or minimal, the output **must** be a short "clean week" note. Do not invent suggestions to fill space.
 
 ### Schedule and cost suggestions are prohibited unless data exists
 
@@ -191,7 +212,7 @@ If schedule or cost analysis is wanted in the future, it must be added to `agent
 
 ## Requirements
 
-- Python 3.9+ (stdlib only)
+- Python 3.10+ (stdlib only)
 - `gh` CLI authenticated for the target repo (only when `--file-issues` is used)
 - Read access to `~/.openclaw/agents/*/sessions/` and `~/.openclaw/agents/*/memory/`
 
