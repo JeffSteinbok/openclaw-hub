@@ -102,7 +102,7 @@ Send email and manage calendar events in Fastmail via JMAP and CalDAV.
 | `to` | string | Yes | One recipient address |
 | `account_id` | string | No | Source account ID, defaulting to the configured sending account |
 
-The forward includes a short header summary and the complete original as a `message/rfc822` attachment. Its body and any original attachments remain inside that message. The configured `identityId` and `fromEmail` submit the forward in the configured `accountId`. When reading from a separate account, including a read-only share, JMAP `Blob/copy` transfers the original into the sending account first. The source account needs read access to the original blob.
+The forward includes a short header summary and the complete original as a `message/rfc822` attachment. Its body and any original attachments remain inside that message. The configured `identityId` and `fromEmail` submit the forward in the configured `accountId`. For a separate source account, including a read-only share, the tool downloads the original blob as raw MIME and uploads those bytes into the sending account. Fastmail's JMAP endpoint returned `unknownMethod` for `Blob/copy`. The source account needs read access to the original blob.
 
 <a id="tool-fastmail_search"></a>
 
