@@ -1091,6 +1091,7 @@ def find_skill_proposals(events: list[dict]) -> list[dict]:
 
 ISO_DAY = re.compile(r"\b20\d{2}-\d{2}-\d{2}\b")
 DATED_PREFIX = re.compile(r"^(20\d{2}-\d{2}-\d{2})\s*[:—-]\s*")
+HEADING_LINK = re.compile(r"!?(?:\[[^\]]*\](?:\([^)]*\)|\[[^\]]*\])|<[^>]+>)")
 PROVENANCE = re.compile(r"\s*\[(?:source|evidence):[^\]]+\]\s*$", re.I)
 FACT = re.compile(r"(?P<key>[\w.][\w. /()-]{1,79}?)(?:\s*:\s+|\s+=\s+|\s+is\s+)(?P<value>.+)", re.I)
 REPLACEMENT = re.compile(r"(?P<key>.+?) (?:changed|switched) from (?P<old>.+?) to (?P<value>.+)", re.I)
@@ -1125,7 +1126,7 @@ def dated_facts(path: Path, issues: list[str]) -> list[dict]:
             continue
         statement = PROVENANCE.sub("", stripped)
         if statement.startswith("#"):
-            heading_date = ISO_DAY.search(statement)
+            heading_date = ISO_DAY.search(HEADING_LINK.sub("", statement))
             section_date = heading_date.group() if heading_date else default_date
             continue
         statement = statement.lstrip("-*• ").strip()

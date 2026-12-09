@@ -230,6 +230,24 @@ class WeeklyFindingsTest(unittest.TestCase):
         self.assertEqual([fact["date"] for fact in facts],
                          ["2025-01-01", "2025-01-02", "2025-01-03"])
 
+    def test_older_decision_heading_link_does_not_create_stale_finding(self):
+        review = load_review_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            workspace = root / "workspace"
+            workspace.mkdir()
+            (workspace / "MEMORY.md").write_text("## 2025-01-02\n- Preferred format is CSV\n")
+            (workspace / "DECISIONS.md").write_text(
+                "## [notes](archive/2025-04-01.md) 2025-01-01\n"
+                "- Preferred format is now JSON (was CSV)\n"
+            )
+            with patch.object(review, "AGENTS_DIR", root / "agents"):
+                findings, _, issues = review.compare_memory(
+                    root / "openclaw.json", {}, "", {"root": workspace}, frozenset(), frozenset(),
+                )
+        self.assertEqual(issues, [])
+        self.assertEqual(findings, [])
+
     def test_routine_dates_follow_pacific_midnight(self):
         review = load_review_module()
         timestamps = ["2026-12-02T07:50:00+00:00", "2026-12-02T08:05:00+00:00"]
