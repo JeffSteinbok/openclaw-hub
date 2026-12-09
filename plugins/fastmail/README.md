@@ -8,6 +8,7 @@ Send email and manage calendar events in Fastmail via JMAP and CalDAV.
 
 | Tool | Description |
 |------|-------------|
+| [`fastmail_forward`](#tool-fastmail_forward) | Forward an original email and its attachments to one recipient |
 | [`fastmail_send`](#tool-fastmail_send) | Send a plain-text or HTML email, with optional attachments, threading and custom headers |
 | [`fastmail_search`](#tool-fastmail_search) | Search emails by keyword, sender, subject, or date range |
 | [`fastmail_read`](#tool-fastmail_read) | Read a specific email by JMAP ID |
@@ -90,6 +91,18 @@ Send email and manage calendar events in Fastmail via JMAP and CalDAV.
 - Headers the tool sets itself or that route and authenticate mail are refused: `From`, `To`, `Cc`, `Bcc`, `Subject`, `Date`, `Message-ID`, `In-Reply-To`, `References`, `MIME-Version`, any `Content-*`, `Sender`, `Return-Path`, `Received`, `DKIM-Signature`, `ARC-*`, `Authentication-Results`, `Received-SPF`. Use the tool's own parameters for addressing, subject and threading.
 - A refused header fails the whole send before anything is sent.
 - Plain sends set them through JMAP (`header:<Name>:asRaw`); sends with attachments write them into the MIME message.
+
+<a id="tool-fastmail_forward"></a>
+
+### `fastmail_forward`
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `id` | string | Yes | JMAP email ID in the source account |
+| `to` | string | Yes | One recipient address |
+| `account_id` | string | No | Source account ID, defaulting to the configured sending account |
+
+The forward includes a short header summary and the complete original as a `message/rfc822` attachment. Its body and any original attachments remain inside that message. The configured `identityId` and `fromEmail` submit the forward in the configured `accountId`. When reading from a separate account, including a read-only share, JMAP `Blob/copy` transfers the original into the sending account first. The source account needs read access to the original blob.
 
 <a id="tool-fastmail_search"></a>
 

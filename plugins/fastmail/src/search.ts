@@ -4,7 +4,8 @@
  * Ported from fastmail_search.py.
  */
 
-import { jmap, type JmapResponse } from "./jmap-client.js";
+import { convert } from "html-to-text";
+import { checkJmapResponse, jmap } from "./jmap-client.js";
 
 // ── Formatting helpers ──────────────────────────────────────────────────────
 
@@ -67,6 +68,16 @@ function formatEmailList(emails: EmailSummary[]): string {
   return lines.join("\n");
 }
 
+interface EmailBodyPart {
+  partId?: string | null;
+  blobId?: string | null;
+  type?: string;
+  name?: string | null;
+  size?: number;
+  disposition?: string | null;
+  subParts?: EmailBodyPart[] | null;
+}
+
 interface EmailDetail {
   id: string;
   messageId: string[];
@@ -76,9 +87,40 @@ interface EmailDetail {
   cc: EmailAddress[];
   subject: string;
   receivedAt: string;
-  textBody: Array<{ partId?: string }>;
-  bodyValues: Record<string, { value?: string }>;
+  textBody?: EmailBodyPart[];
+  htmlBody?: EmailBodyPart[];
+  bodyStructure?: EmailBodyPart;
+  attachments?: EmailBodyPart[];
+  bodyValues?: Record<string, { value?: string; isEncodingProblem?: boolean }>;
   preview: string;
+}
+
+function textParts(part?: EmailBodyPart): EmailBodyPart[] {
+  if (!part || part.disposition === "attachment") return [];
+  if (part.type?.startsWith("text/")) return [part];
+  return part.subParts?.flatMap(textParts) ?? [];
+}
+
+function readBody(email: EmailDetail): string {
+  const candidates = [
+    ...(email.textBody ?? []),
+    ...(email.htmlBody ?? []),
+    ...textParts(email.bodyStructure),
+  ];
+  let imperfect = "";
+  for (const part of candidates) {
+    if (!part.partId || part.disposition === "attachment") continue;
+    // JMAP bodyValues are already MIME transfer- and charset-decoded Unicode.
+    const body = email.bodyValues?.[part.partId];
+    if (!body?.value?.trim()) continue;
+    const value = part.type === "text/html"
+      ? convert(body.value, { wordwrap: false, selectors: [{ selector: "img", format: "skip" }] })
+      : body.value;
+    if (!value.trim()) continue;
+    if (!body.isEncodingProblem) return value;
+    imperfect ||= value;
+  }
+  return imperfect || email.preview?.trim() || "(no text body)";
 }
 
 function formatEmailDetail(email: EmailDetail): string {
@@ -105,13 +147,12 @@ function formatEmailDetail(email: EmailDetail): string {
   lines.push(`ID:      ${email.id ?? "?"}`);
   lines.push("-".repeat(60));
 
-  const body = email.textBody ?? [{}];
-  if (body.length > 0 && body[0].partId) {
-    const partId = body[0].partId;
-    const bv = (email.bodyValues ?? {})[partId] ?? {};
-    lines.push(bv.value ?? "(no text body)");
-  } else {
-    lines.push(email.preview ?? "(no preview)");
+  lines.push(readBody(email));
+  if (email.attachments?.length) {
+    lines.push("", "Attachments:");
+    for (const part of email.attachments) {
+      lines.push(`- ${part.name ?? "(unnamed)"} | ${part.type ?? "application/octet-stream"} | ${part.size ?? 0} bytes | blobId: ${part.blobId ?? "(unavailable)"}`);
+    }
   }
 
   return lines.join("\n");
@@ -268,9 +309,9 @@ export async function cmdRead(
           ids: [emailId],
           properties: [
             "id", "messageId", "references", "from", "to", "cc", "subject", "receivedAt",
-            "textBody", "bodyValues", "preview", "keywords",
+            "textBody", "htmlBody", "bodyStructure", "bodyValues", "preview", "attachments",
           ],
-          fetchTextBodyValues: true,
+          fetchAllBodyValues: true,
           maxBodyValueBytes: 50000,
         },
         "g",
@@ -279,6 +320,7 @@ export async function cmdRead(
     ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"],
   );
 
+  checkJmapResponse(resp);
   const emails = (resp.methodResponses[0][1].list as EmailDetail[]) ?? [];
   if (emails.length === 0) {
     const notFound = (resp.methodResponses[0][1] as Record<string, unknown>).notFound as string[] | undefined;

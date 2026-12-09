@@ -50,11 +50,12 @@ describe("plugin entry", () => {
     expect(entry.name).toBe("FastMail tools");
   });
 
-  it("registers all 8 tools", async () => {
+  it("registers all 9 tools", async () => {
     const { api } = await loadPlugin();
     const toolNames = Object.keys(api.tools);
-    expect(toolNames).toHaveLength(8);
+    expect(toolNames).toHaveLength(9);
     expect(toolNames).toContain("fastmail_send");
+    expect(toolNames).toContain("fastmail_forward");
     expect(toolNames).toContain("fastmail_search");
     expect(toolNames).toContain("fastmail_read");
     expect(toolNames).toContain("fastmail_inbox");
