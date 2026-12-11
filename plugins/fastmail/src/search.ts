@@ -91,7 +91,7 @@ interface EmailDetail {
   htmlBody?: EmailBodyPart[];
   bodyStructure?: EmailBodyPart;
   attachments?: EmailBodyPart[];
-  bodyValues?: Record<string, { value?: string; isEncodingProblem?: boolean }>;
+  bodyValues?: Record<string, { value?: string; isEncodingProblem?: boolean; isTruncated?: boolean }>;
   preview: string;
 }
 
@@ -101,29 +101,43 @@ function textParts(part?: EmailBodyPart): EmailBodyPart[] {
   return part.subParts?.flatMap(textParts) ?? [];
 }
 
-function readBody(email: EmailDetail): string {
+const INITIAL_BODY_BYTES = 50_000;
+const RETRY_BODY_BYTES = 500_000;
+const DISPLAY_BODY_CHARS = 50_000;
+
+function readBody(email: EmailDetail) {
   const candidates = [
     ...(email.textBody ?? []),
     ...(email.htmlBody ?? []),
     ...textParts(email.bodyStructure),
   ];
-  let imperfect = "";
+  const seen = new Set<string>();
+  let needsRetry = false;
+  let partial = "";
+  let encodingProblem = "";
   for (const part of candidates) {
-    if (!part.partId || part.disposition === "attachment") continue;
+    if (!part.partId || part.disposition === "attachment" || seen.has(part.partId)) continue;
+    seen.add(part.partId);
     // JMAP bodyValues are already MIME transfer- and charset-decoded Unicode.
     const body = email.bodyValues?.[part.partId];
+    needsRetry ||= body?.isTruncated === true;
     if (!body?.value?.trim()) continue;
     const value = part.type === "text/html"
       ? convert(body.value, { wordwrap: false, selectors: [{ selector: "img", format: "skip" }] })
       : body.value;
     if (!value.trim()) continue;
-    if (!body.isEncodingProblem) return value;
-    imperfect ||= value;
+    if (body.isTruncated) partial ||= value;
+    else if (body.isEncodingProblem) encodingProblem ||= value;
+    else return { value, needsRetry: false, label: "" };
   }
-  return imperfect || email.preview?.trim() || "(no text body)";
+  if (encodingProblem) return { value: encodingProblem, needsRetry, label: "[Partial body: encoding problem]" };
+  if (partial) return { value: partial, needsRetry, label: "[Partial body: truncated by server]" };
+  const preview = email.preview?.trim();
+  if (preview) return { value: preview, needsRetry, label: "[Preview only]" };
+  return { value: "(no text body)", needsRetry, label: needsRetry ? "[Partial body: truncated by server]" : "" };
 }
 
-function formatEmailDetail(email: EmailDetail): string {
+function formatEmailDetail(email: EmailDetail, body: ReturnType<typeof readBody>): string {
   const sender = formatSender(email.from);
   const toList = email.to ?? [];
   const toStr = toList
@@ -147,7 +161,10 @@ function formatEmailDetail(email: EmailDetail): string {
   lines.push(`ID:      ${email.id ?? "?"}`);
   lines.push("-".repeat(60));
 
-  lines.push(readBody(email));
+  if (body.label) lines.push(body.label);
+  const displayed = body.value.slice(0, DISPLAY_BODY_CHARS).replace(/[\uD800-\uDBFF]$/u, "");
+  lines.push(displayed);
+  if (body.value.length > DISPLAY_BODY_CHARS) lines.push("[Partial body: display limit reached]");
   if (email.attachments?.length) {
     lines.push("", "Attachments:");
     for (const part of email.attachments) {
@@ -312,7 +329,7 @@ export async function cmdRead(
             "textBody", "htmlBody", "bodyStructure", "bodyValues", "preview", "attachments",
           ],
           fetchAllBodyValues: true,
-          maxBodyValueBytes: 50000,
+          maxBodyValueBytes: INITIAL_BODY_BYTES,
         },
         "g",
       ],
@@ -330,5 +347,33 @@ export async function cmdRead(
     throw new Error("No email returned");
   }
 
-  return formatEmailDetail(emails[0]);
+  const email = emails[0];
+  let body = readBody(email);
+  if (body.needsRetry) {
+    try {
+      const retry = await jmap(
+        token,
+        [[
+          "Email/get",
+          {
+            accountId,
+            ids: [emailId],
+            properties: ["bodyValues"],
+            fetchAllBodyValues: true,
+            maxBodyValueBytes: RETRY_BODY_BYTES,
+          },
+          "g",
+        ]],
+        ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"],
+      );
+      checkJmapResponse(retry);
+      const [refetched] = (retry.methodResponses[0][1].list as Pick<EmailDetail, "bodyValues">[]) ?? [];
+      if (refetched?.bodyValues) {
+        body = readBody({ ...email, bodyValues: { ...email.bodyValues, ...refetched.bodyValues } });
+      }
+    } catch {
+      // The original response still provides metadata and any readable partial body.
+    }
+  }
+  return formatEmailDetail(email, body);
 }
