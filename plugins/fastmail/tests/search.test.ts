@@ -187,6 +187,84 @@ describe("cmdRead()", () => {
     expect(output).not.toContain("Attachment text");
   });
 
+  it("recovers a truncated HTML part referenced in both body lists", async () => {
+    const html = { partId: "html", type: "text/html" };
+    const padding = "x".repeat(60_000);
+    mockFetch.mockResolvedValueOnce(makeJmapResponse(["Email/get", { list: [{
+      textBody: [html],
+      htmlBody: [html],
+      bodyValues: { html: { value: "<p>Stub</p><!--" + padding.slice(0, 49_980), isTruncated: true } },
+    }] }, "g"]));
+    mockFetch.mockResolvedValueOnce(makeJmapResponse(["Email/get", { list: [{
+      bodyValues: { html: {
+        value: "<!--" + padding + "--><table><tr><td>Full &amp; decoded</td></tr></table><img src='cid:synthetic'>",
+        isTruncated: false,
+      } },
+    }] }, "g"]));
+
+    const { cmdRead } = await import("../src/search.js");
+    const output = await cmdRead("tok", "acct1", "r1");
+    expect(output).toContain("Full & decoded");
+    expect(output).not.toMatch(/Partial body|Stub|cid:synthetic/);
+    const budgets = mockFetch.mock.calls.map(([, request]) =>
+      JSON.parse(request.body).methodCalls[0][1].maxBodyValueBytes);
+    expect(budgets).toEqual([50_000, 500_000]);
+  });
+
+  it("prefers a complete, encoding-clean alternative without a refetch", async () => {
+    mockFetch.mockResolvedValueOnce(makeJmapResponse(["Email/get", { list: [{
+      textBody: [{ partId: "1" }, { partId: "2" }],
+      htmlBody: [{ partId: "3", type: "text/html" }],
+      bodyValues: {
+        "1": { value: "Truncated snippet", isTruncated: true },
+        "2": { value: "Encoding problem", isEncodingProblem: true },
+        "3": { value: "<p>Complete alternative</p>" },
+      },
+    }] }, "g"]));
+    const { cmdRead } = await import("../src/search.js");
+    const output = await cmdRead("tok", "acct1", "r1");
+    expect(output).toContain("Complete alternative");
+    expect(output).not.toMatch(/Partial body|Truncated snippet|Encoding problem/);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["still truncated", "request failed"])("labels partial output when the retry is %s", async (failure) => {
+    mockFetch.mockResolvedValueOnce(makeJmapResponse(["Email/get", { list: [{
+      textBody: [{ partId: "1" }],
+      bodyValues: { "1": { value: "Readable snippet", isTruncated: true } },
+    }] }, "g"]));
+    if (failure === "request failed") {
+      mockFetch.mockRejectedValueOnce(new Error("Retry failed"));
+    } else {
+      mockFetch.mockResolvedValueOnce(makeJmapResponse(["Email/get", { list: [{
+        bodyValues: { "1": { value: "Readable snippet with more text", isTruncated: true } },
+      }] }, "g"]));
+    }
+    const { cmdRead } = await import("../src/search.js");
+    const output = await cmdRead("tok", "acct1", "r1");
+    expect(output).toContain("[Partial body: truncated by server]\nReadable snippet");
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("labels preview-only output when no body can be displayed", async () => {
+    mockFetch.mockResolvedValueOnce(makeJmapResponse(["Email/get", { list: [{
+      preview: "Synthetic preview",
+    }] }, "g"]));
+    const { cmdRead } = await import("../src/search.js");
+    await expect(cmdRead("tok", "acct1", "r1")).resolves.toContain("[Preview only]\nSynthetic preview");
+  });
+
+  it("caps displayed text after conversion and labels the cut", async () => {
+    mockFetch.mockResolvedValueOnce(makeJmapResponse(["Email/get", { list: [{
+      htmlBody: [{ partId: "1", type: "text/html" }],
+      bodyValues: { "1": { value: "<p>" + "a".repeat(49_999) + "😀Last word</p>" } },
+    }] }, "g"]));
+    const { cmdRead } = await import("../src/search.js");
+    const output = await cmdRead("tok", "acct1", "r1");
+    expect(output).toContain("\n" + "a".repeat(49_999) + "\n[Partial body: display limit reached]");
+    expect(output).not.toContain("Last word");
+  });
+
   it("throws on not found", async () => {
     mockFetch.mockResolvedValueOnce(
       makeJmapResponse([
