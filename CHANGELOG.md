@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-13
+
+- Include Image Annotation 1.0.0 in the release bundle.
+
 ## 2026-12-08
 
 - Add weekly skill proposals for repeated interactive tool routines and dated stale-memory findings for human review.
