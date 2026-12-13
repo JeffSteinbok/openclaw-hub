@@ -18,6 +18,7 @@ Public plugins, CLIs, services, and shared libraries for [OpenClaw](https://jeff
 | 🏠 | [Home Assistant](plugins/homeassistant/) | Control devices, query state, inspect activity |
 | 📄 | [HTML to PDF](plugins/html-to-pdf/) | Convert HTML files to PDF via Chromium headless |
 | 📅 | [ICS Calendar](plugins/ics-calendar/) | Read events from ICS feeds |
+| 🖍️ | [Image Annotation](plugins/image-annotation/) | Draw boxes, arrows, circles and labels on local JPEG and PNG images |
 | 👁️ | [LLMVision](plugins/llmvision/) | Image analysis workflows |
 | 📝 | [Markdown to HTML](plugins/md-to-html/) | Convert extended Markdown to styled HTML |
 | 🗂️ | [Obsidian Vault](https://github.com/JeffSteinbok/carapace-obsidian) | Read-only access to an Obsidian vault — search, read, and explore notes *(standalone repo)* |
