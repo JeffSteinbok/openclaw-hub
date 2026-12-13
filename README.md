@@ -12,6 +12,7 @@ Public plugins, CLIs, services, and shared libraries for [OpenClaw](https://jeff
 
 | | Plugin | Description |
 |---|--------|-------------|
+| 🛡️ | [Agent Filesystem Guard](plugins/agent-fs-guard/) | Guard native file paths and optionally grant owner-scoped folder access |
 | ✉️ | [Fastmail](plugins/fastmail/) | Send/search/read mail, work with calendars |
 | 📊 | [Glances](plugins/glances/) | Live CPU, memory, disk metrics from a Glances server |
 | 📚 | [Goodreads](plugins/goodreads/) | Search books and read your shelves via a headless browser |
@@ -32,7 +33,7 @@ Public plugins, CLIs, services, and shared libraries for [OpenClaw](https://jeff
 | ⚖️ | [WeightWatchers](plugins/weightwatchers/) | WeightWatchers points and meal tracking |
 | ❤️ | [Withings](plugins/withings/) | Health metrics from Withings devices |
 
-All plugins use the [Carapace Plugin SDK](https://github.com/JeffSteinbok/carapace-plugin-sdk) for CLI generation.
+Plugins with generated CLIs use the [Carapace Plugin SDK](https://github.com/JeffSteinbok/carapace-plugin-sdk) for CLI generation.
 
 ---
 

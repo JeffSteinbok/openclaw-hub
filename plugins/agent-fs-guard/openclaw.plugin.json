@@ -1,0 +1,82 @@
+{
+  "id": "agent-fs-guard",
+  "name": "Agent Filesystem Guard",
+  "description": "Guard native workspace paths and optional direct-owner folder tools.",
+  "version": "0.8.0",
+  "entry": "./dist/index.js",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "folderAccess": {
+        "type": "boolean",
+        "default": false
+      },
+      "agents": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "pattern": "^[a-z0-9_-]+$"
+        },
+        "uniqueItems": true,
+        "default": [],
+        "description": "Agents eligible for extra read roots. Native checks always cover all agents."
+      },
+      "roots": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "pattern": "^(?:/|~/).+"
+        },
+        "uniqueItems": true,
+        "description": "Additional read-only files or directories for eligible agents.",
+        "default": []
+      },
+      "folderOwners": {
+        "type": "array",
+        "default": [],
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "agent",
+            "channel",
+            "senderId",
+            "peer"
+          ],
+          "properties": {
+            "agent": {
+              "type": "string",
+              "pattern": "^[a-z0-9_-]+$"
+            },
+            "channel": {
+              "type": "string",
+              "pattern": "^[a-z0-9_-]+$"
+            },
+            "senderId": {
+              "type": "string",
+              "pattern": "^\\S+$"
+            },
+            "peer": {
+              "type": "string",
+              "pattern": "^[^\\s:]+$"
+            }
+          }
+        }
+      }
+    }
+  },
+  "contracts": {
+    "tools": [
+      "folder_grants",
+      "folder_list",
+      "folder_read",
+      "folder_create",
+      "folder_edit"
+    ]
+  },
+  "activation": {
+    "onStartup": true
+  },
+  "openclaw": {}
+}
