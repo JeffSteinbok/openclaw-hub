@@ -53,6 +53,8 @@ Enable the five optional names in the agent's tool policy only when needed. Ever
 
 Use dedicated owner-controlled folders below home. The operator resolves roots when granting. The helper walks from home by descriptor without following symlinks, rejects shared hard links and group/world-writable entries, and excludes protected names and execution directories including .git, agents, scripts and plugins. Replacing a directory at the same path preserves access. Files are limited to 1 MiB and serialized requests to 2 MiB.
 
+A forced timeout can leave mode-0600 staging files named `.guard-` followed by 32 hexadecimal digits in the target directory or private state. Pause folder operations and confirm no helpers are running. Inspect the destination and backup before removing only confirmed abandoned staging files. They may contain sensitive data.
+
 New files and replacements use mode 0600. Concurrent edits can be lost. Each successful replacement retains one previous version per agent and file in `~/.agent-fs-guard/<backup>`. Revocation leaves backups in place. Protect and expire these separately. The unrotated `~/.openclaw/logs/agent-fs-guard.jsonl` records denials, missing paths and outside requests. Paths and agent identifiers may be sensitive. Folder requests omit paths. Audit entries do not certify completion.
 
 [Report vulnerabilities privately](https://github.com/JeffSteinbok/openclaw-hub/security/advisories/new).
