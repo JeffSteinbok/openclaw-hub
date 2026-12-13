@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -193,4 +193,23 @@ it("rejects a later rewrite of otherwise valid create arguments", async () => {
   before({ toolName: tool.name, params: args }, hook);
   expect((await tool.execute("call", { ...args, path: "other" })).details).toHaveProperty("error");
   expect(existsSync(join(id, "other"))).toBe(false);
+});
+
+it("discards both staged files if host authority expires before edit commit", async () => {
+  const { before, factory } = setup();
+  writeFileSync(join(id, args.path), "original", { mode: 0o600 });
+  const state = join(home, ".agent-fs-guard");
+  const staged = (dir: string) => readdirSync(dir).filter(name => name.startsWith(".guard-"));
+  const observed: number[] = [];
+  const assertInvocationCurrent = vi.fn().mockImplementationOnce(() => {}).mockImplementation(() => {
+    observed.push(staged(state).length, staged(id).length);
+    throw Error("expired");
+  });
+  const tool = factory.create({ ...direct, assertInvocationCurrent })!.find(t => t.name === "folder_edit")!;
+  before({ toolName: tool.name, params: args }, hook);
+  expect((await tool.execute("call", args)).details).toHaveProperty("error");
+  expect(observed).toEqual([1, 1]);
+  expect(readdirSync(state)).toEqual(["folders.json"]);
+  expect(readdirSync(id)).toEqual([args.path]);
+  expect(readFileSync(join(id, args.path), "utf8")).toBe("original");
 });

@@ -225,3 +225,18 @@ class Folders(unittest.TestCase):
             (state / folders.REGISTRY).write_text(invalid)
             with self.assertRaises(DENIED):
                 self.call("list")
+
+    def test_edit_rechecks_target_after_authorization(self):
+        target = self.root / "page"
+        target.write_text("original")
+
+        def swap():
+            target.unlink()
+            target.symlink_to(self.other / "test.txt")
+
+        with self.assertRaises(DENIED):
+            self.call("edit", "page", text="new", confirm=swap)
+        self.assertTrue(target.is_symlink())
+        self.assertEqual(target.read_text(), "other")
+        self.assertEqual(list(self.root.glob(".guard-*")), [])
+        self.assertEqual(list((self.home / folders.STATE).iterdir()), [self.home / folders.STATE / folders.REGISTRY])

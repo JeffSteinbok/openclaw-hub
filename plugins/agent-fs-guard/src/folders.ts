@@ -55,8 +55,14 @@ async function invoke(agent: string, tool: string, args: unknown, check: () => v
     let response: unknown;
     for await (const line of output) {
       if (line === "ready" && (tool === "folder_create" || tool === "folder_edit")) {
-        // Recheck live host authority after the helper has pinned the target directory.
-        check();
+        // Let the helper discard staged files before returning a failed authorization.
+        try {
+          check();
+        } catch (error) {
+          child.stdin.end("abort\n");
+          await finished;
+          throw error;
+        }
         child.stdin.end("commit\n");
       } else {
         response = JSON.parse(line);

@@ -94,3 +94,10 @@ it("blocks patches, outside mutations, missing reads and evaluation errors", () 
   writeFileSync(join(home, ".openclaw"), "unavailable");
   expect(before({ toolName: "read", params: { path: "jump/public" } }, ctx)).toMatchObject({ block: true });
 });
+
+it("never collapses a missing write ancestor onto an unchecked symlink", () => {
+  const before = setup();
+  for (const path of ["missing/../jump/new", "missing/nested/../../jump/new"]) {
+    expect(before({ toolName: "write", params: { path } }, ctx)).toMatchObject({ block: true });
+  }
+});

@@ -4,7 +4,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:p
 import { fileURLToPath } from "node:url";
 import { folderNames, folderTools, type FolderHookContext, type Owner } from "./folders.js";
 
-const DENIED_COMPONENT = /^(?:\.env.*|\.agent-fs-guard|\.ssh|keychains|secrets|credentials|auth-profiles\.json|models\.json|openclaw\.json.*|service-env|agent-fs-guard\.jsonl|.*\.(?:sqlite.*|db|keychain|keychain-db))$/isu;
+const DENIED_COMPONENT = /^(?:\.env.*|\.guard-.*|\.agent-fs-guard|\.ssh|keychains|secrets|credentials|auth-profiles\.json|models\.json|openclaw\.json.*|service-env|agent-fs-guard\.jsonl|.*\.(?:sqlite.*|db|keychain|keychain-db))$/isu;
 const TOKEN_COMPONENT = /(?:^|[._-])tokens?(?:[._-]|$)/iu;
 
 type ToolEvent = { toolName: string; params: Record<string, unknown> };
@@ -48,6 +48,8 @@ function optionalRealpath(path: string): string | undefined {
 function resolveNewPath(path: string): string | undefined {
   const existing = optionalRealpath(path);
   if (existing !== undefined) return existing;
+  // Never collapse an unresolved suffix onto a different, unchecked ancestor.
+  if (path.split(sep).includes("..")) throw new Error("Unresolved parent traversal");
   if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
     throw new Error("The file path traverses a dangling symlink");
   }

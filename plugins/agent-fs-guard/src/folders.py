@@ -37,7 +37,7 @@ def safe_name(name):
             and key not in {"auth-profiles.json", "models.json", "service-env"}
             and not key.startswith("openclaw.json")
             and not re.search(r"(?:^|[._-])tokens?(?:[._-]|$)|\.(?:sqlite.*|db)$", key)
-            and not key.startswith(".env") and not key.endswith((".keychain", ".keychain-db"))
+            and not key.startswith((".env", ".guard-")) and not key.endswith((".keychain", ".keychain-db"))
             and not any(unicodedata.category(c).startswith("C") for c in key))
 
 
@@ -155,22 +155,34 @@ def snapshot(parent, name):
         return data
 
 
-def write_new(parent, name, data):
+def open_new(parent, name):
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-    with os.fdopen(os.open(name, flags, 0o600, dir_fd=parent), "wb") as stream:
+    return os.fdopen(os.open(name, flags, 0o600, dir_fd=parent), "wb")
+
+
+def write_new(stream, data):
+    with stream:
         stream.write(data)
         stream.flush()
         os.fsync(stream.fileno())
 
 
-def replace_file(parent, name, data):
+@contextlib.contextmanager
+def staged(parent, data):
     temp = ".guard-" + secrets.token_hex(16)
-    write_new(parent, temp, data)
+    stream = open_new(parent, temp)
     try:
-        os.replace(temp, name, src_dir_fd=parent, dst_dir_fd=parent)
-    except OSError:
-        os.unlink(temp, dir_fd=parent)
+        write_new(stream, data)
+        yield temp
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temp, dir_fd=parent)
         raise
+
+
+def replace_file(parent, name, data):
+    with staged(parent, data) as temp:
+        os.replace(temp, name, src_dir_fd=parent, dst_dir_fd=parent)
 
 
 def operate(home, agent, tool, args, authorize):
@@ -217,17 +229,26 @@ def operate(home, agent, tool, args, authorize):
                         body = {"base64": base64.b64encode(data).decode("ascii")}
                     return {**body, "sha256": digest(data)}
                 replacement = payload(args)
-                authorize()
-                with directory(home, parts) as current, directory_at(current, path) as target:
-                    # Detect a directory swap during this call only.
-                    require(os.path.samestat(os.fstat(target), os.fstat(parent)))
-                    if tool == "folder_create":
-                        write_new(target, name, replacement)
-                        return {"created": True, "sha256": digest(replacement)}
-                    previous = snapshot(target, name)
-                    backup = digest((agent + ":" + grant["path"] + "/" + args["path"]).encode()) + ".bak"
-                    replace_file(private, backup, previous)
-                    replace_file(target, name, replacement)
+                with contextlib.ExitStack() as stack:
+                    if tool == "folder_edit":
+                        original = os.stat(name, dir_fd=parent, follow_symlinks=False)
+                        previous = snapshot(parent, name)
+                        backup = digest((agent + ":" + grant["path"] + "/" + args["path"]).encode()) + ".bak"
+                        saved = stack.enter_context(staged(private, previous))
+                        pending = stack.enter_context(staged(parent, replacement))
+
+                    # Both writes and fsyncs must finish before the final host check.
+                    authorize()
+                    with directory(home, parts) as current, directory_at(current, path) as target:
+                        require(os.path.samestat(os.fstat(target), os.fstat(parent)))
+                        if tool == "folder_create":
+                            write_new(open_new(target, name), replacement)
+                            return {"created": True, "sha256": digest(replacement)}
+                        latest = os.stat(name, dir_fd=target, follow_symlinks=False)
+                        require(stat.S_ISREG(latest.st_mode) and latest.st_nlink == 1
+                                and os.path.samestat(original, latest))
+                        os.replace(saved, backup, src_dir_fd=private, dst_dir_fd=private)
+                        os.replace(pending, name, src_dir_fd=parent, dst_dir_fd=target)
                     return {"changed": True, "sha256": digest(replacement), "backup": backup}
 
 
