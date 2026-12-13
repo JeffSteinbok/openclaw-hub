@@ -1,0 +1,34 @@
+{
+  "name": "agent-fs-guard",
+  "version": "0.8.0",
+  "type": "module",
+  "main": "dist/index.js",
+  "files": [
+    "dist",
+    "openclaw.plugin.json",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsup src/index.ts --format esm --clean && cp src/*.py dist/",
+    "test": "vitest run && python3 -IB -m unittest discover -s tests && npm run build && node tests/artifacts.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "tsup": "^9.0.0",
+    "typescript": "^7",
+    "vitest": "^5.1.2"
+  },
+  "openclaw": {
+    "extensions": [
+      "./dist/index.js"
+    ]
+  },
+  "peerDependencies": {
+    "openclaw": "^2026.12.10"
+  },
+  "peerDependenciesMeta": {
+    "openclaw": {
+      "optional": true
+    }
+  }
+}
