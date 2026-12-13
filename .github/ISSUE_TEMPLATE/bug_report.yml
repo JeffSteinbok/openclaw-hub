@@ -1,0 +1,40 @@
+name: Bug Report
+description: Report a problem with an OpenClaw Hub plugin, CLI, service or library.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This report is public. Never paste secrets or personal data.**
+        Use sample data. Remove configuration files and private messages from logs. For vulnerabilities, see [SECURITY.md](https://github.com/JeffSteinbok/openclaw-hub/blob/main/SECURITY.md).
+  - type: input
+    id: version
+    attributes:
+      label: openclaw-hub version or commit
+    validations:
+      required: true
+  - type: input
+    id: tool
+    attributes:
+      label: Plugin, CLI, service or library
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened?
+      description: Include the steps to reproduce the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted logs
+      description: Include only relevant lines after removing secrets and personal data.
+      render: text
