@@ -41,6 +41,10 @@ Reusable agent skills. Each skill has a `SKILL.md` the agent reads to know how t
 
 | | Skill | Description |
 |---|-------|-------------|
+| 📁 | [ha-smb](skills/ha-smb/) | List, read and replace Home Assistant configuration files over SMB |
+| 🎵 | [home-music](skills/home-music/) | Discover and control Home Assistant speakers by room or group |
+| 📝 | [openclaw-issue](skills/openclaw-issue/) | Preview and file an approved upstream OpenClaw issue |
+| ⬆️ | [upgrade](skills/upgrade/) | Preview an OpenClaw update, verify a backup and check health after approval |
 | 📊 | [usage-report](skills/usage-report/) | Generate a weekly LLM API usage and cost report, render to PDF, post to a channel, and commit |
 
 ---
