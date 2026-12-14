@@ -16,12 +16,14 @@ import { execFileSync } from "node:child_process";
 import { basename, join } from "node:path";
 import { getWorkspaceRoot } from "./paths.js";
 
+import { randomUUID } from "node:crypto";
+import { FACT_PROMPT } from "./facts.js";
 import { ANALYSIS_PROMPT } from "./analysis-prompt.js";
 
-function buildAgentPrompt(stagingName: string): string {
+function buildAgentPrompt(stagingName: string, factsOnly: boolean): string {
   return (
     `View the image at camera_captures/${stagingName} and analyze it.\n\n` +
-    `${ANALYSIS_PROMPT}\n\n` +
+    `${factsOnly ? FACT_PROMPT : ANALYSIS_PROMPT}\n\n` +
     "Return ONLY the JSON object, no markdown fences, no explanation."
   );
 }
@@ -53,17 +55,18 @@ export function analyzeViaAgent(
   imagePath: string,
   visionAgent: string,
   sessionKey?: string,
+  factsOnly = false,
 ): AnalysisResult {
   const agentMediaDir = getAgentMediaDir(visionAgent);
   mkdirSync(agentMediaDir, { recursive: true });
 
   const srcName = basename(imagePath);
-  const stagingName = `usps-scan-${srcName}`;
+  const stagingName = factsOnly ? `usps-scan-${randomUUID()}.jpg` : `usps-scan-${srcName}`;
   const stagingPath = join(agentMediaDir, stagingName);
 
   try {
     copyFileSync(imagePath, stagingPath);
-    const prompt = buildAgentPrompt(stagingName);
+    const prompt = buildAgentPrompt(stagingName, factsOnly);
 
     const stdout = execFileSync(
       "openclaw",

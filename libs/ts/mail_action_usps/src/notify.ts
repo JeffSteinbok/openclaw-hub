@@ -9,7 +9,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 
-import { getConfigFile } from "./paths.js";
+import { join } from "node:path";
+import { deliverOnce } from "./delivery.js";
+import { getConfigFile, openClawStateDir } from "./paths.js";
 
 export interface RouteConfig {
   channel?: string;
@@ -72,7 +74,7 @@ export function sendMessage(
   target: string,
 ): boolean {
   if (!target) {
-    process.stderr.write(`[NOTIFY] no target: ${message}\n`);
+    process.stderr.write(`[NOTIFY] no target\n`);
     return false;
   }
 
@@ -85,7 +87,7 @@ export function sendMessage(
     return true;
   } catch {
     process.stderr.write(
-      `[NOTIFY] send failed: ${message.slice(0, 100)}\n`,
+      `[NOTIFY] send failed\n`,
     );
     return false;
   }
@@ -98,6 +100,22 @@ export interface NotificationEntry {
   message: string;
   items: Array<Record<string, unknown>>;
   sent?: boolean;
+  skipped?: boolean;
+}
+
+function renderLines(dateStr: string, notifyItems: Array<Record<string, unknown>>) {
+  const lines: string[] = [
+    `📬 USPS Mail (${dateStr}) — ${notifyItems.length} important for you:`,
+  ];
+  for (const item of notifyItems) {
+    const sender = String(item.sender || "Unknown").replace(/[\r\n]/g, " ").slice(0, 80);
+    const kind = String(item.kind ?? "unknown");
+    const label = kind === "card" && item.address_method === "handwritten"
+      ? `Handwritten card from ${sender}`
+      : `${sender} ${kind === "unknown" ? "mail" : kind}`;
+    lines.push(item.kind ? label : `  🔴 [${String(item.importance).toUpperCase()}] ${sender}`);
+  }
+  return lines;
 }
 
 /**
@@ -136,15 +154,20 @@ export function buildNotificationPlan(
   }
 
   // Bucket items by recipient
-  const buckets: Record<string, Array<Record<string, unknown>>> = {};
+  const buckets = new Map<string, { key: string; items: Record<string, unknown>[]; summary: boolean }>();
   for (const item of items) {
     const recipient = opts.recipients?.get(item);
     const target = recipient && Object.hasOwn(routing, recipient) ? routing[recipient]?.target : undefined;
     const key = recipient && typeof target === "string" && target.trim()
       ? recipient
       : classifyRecipient(item.addressee as string, routing);
-    if (!buckets[key]) buckets[key] = [];
-    buckets[key].push(item);
+    const dest = routing[key] ?? routing.default;
+    if (!dest) continue;
+    const id = JSON.stringify([dest.channel ?? defaultChannel, dest.target ?? ""]);
+    const bucket = buckets.get(id) ?? { key, items: [], summary: false };
+    bucket.items.push(item);
+    bucket.summary ||= !!dest.summary;
+    buckets.set(id, bucket);
   }
 
   const results: NotificationEntry[] = [];
@@ -152,7 +175,7 @@ export function buildNotificationPlan(
     ["low", "junk", "ad", "medium"].includes(it.importance as string),
   );
 
-  for (const [key, keyItems] of Object.entries(buckets)) {
+  for (const { key, items: keyItems, summary } of buckets.values()) {
     const dest = routing[key] ?? routing.default;
     if (!dest) continue;
 
@@ -161,20 +184,10 @@ export function buildNotificationPlan(
     );
     if (notifyItems.length === 0) continue;
 
-    const lines: string[] = [
-      `📬 USPS Mail (${dateStr}) — ${notifyItems.length} important for you:`,
-    ];
-    for (const item of notifyItems) {
-      const sender = (item.sender as string) ?? "Unknown";
-      const desc = (item.description as string) ?? "";
-      const imp = ((item.importance as string) ?? "").toUpperCase();
-      let line = `  🔴 [${imp}] ${sender}`;
-      if (desc) line += `: ${desc}`;
-      lines.push(line);
-    }
+    const lines = renderLines(dateStr, notifyItems);
 
     // Household routine/junk summary for routes that opt in
-    if (dest.summary && otherItems.length > 0) {
+    if (summary && !notifyItems.some(item => item.kind) && otherItems.length > 0) {
       const junk = otherItems.filter((it) =>
         ["junk", "ad"].includes(it.importance as string),
       ).length;
@@ -208,7 +221,7 @@ export function buildNotificationPlan(
 export function routeAndNotify(
   dateStr: string,
   items: Array<Record<string, unknown>>,
-  options?: { dryRun?: boolean; workspaceAgent?: string; defaultChannel?: string; defaultTarget?: string; recipients?: ReadonlyMap<Record<string, unknown>, string> },
+  options?: { trackDelivery?: boolean; dryRun?: boolean; workspaceAgent?: string; defaultChannel?: string; defaultTarget?: string; recipients?: ReadonlyMap<Record<string, unknown>, string> },
 ): NotificationEntry[] {
   const opts = options ?? {};
   if (!opts.workspaceAgent) {
@@ -225,8 +238,24 @@ export function routeAndNotify(
     let sent = false;
     if (opts.dryRun) {
       process.stderr.write(
-        `[DRY RUN → ${entry.recipient}/${entry.target}]\n${entry.message}\n\n`,
+        "[NOTIFY] dry run\n",
       );
+    } else if (opts.trackDelivery) {
+      const file = join(openClawStateDir(), "state", "usps-delivery.sqlite");
+      try {
+        const delivery = deliverOnce(file, entry.channel, entry.target, entry.items, pending =>
+          sendMessage(renderLines(dateStr, pending).join("\n"), entry.channel, entry.target));
+        const skipped = entry.items.filter(item => !delivery.pending.includes(item));
+        if (skipped.length) results.push({ ...entry, items: skipped, skipped: true, message: "" });
+        if (delivery.pending.length) results.push({
+          ...entry, items: delivery.pending, sent: delivery.sent,
+          message: renderLines(dateStr, delivery.pending).join("\n"),
+        });
+      } catch {
+        // Fail closed if tracking is unavailable. The action surfaces a retry warning.
+        results.push({ ...entry, sent: false });
+      }
+      continue;
     } else {
       sent = sendMessage(entry.message, entry.channel, entry.target);
     }

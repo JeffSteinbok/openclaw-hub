@@ -5,7 +5,7 @@
  *   <memory workspace>/memory/mail/mail_memory_YYYY-MM.md
  */
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -125,7 +125,7 @@ export function saveAnalysis(
 ): void {
   const analysisFile = getAnalysisFile(workspaceAgent);
   mkdirSync(dirname(analysisFile), { recursive: true });
-  const tmp = analysisFile + ".tmp";
+  const tmp = analysisFile + `.${randomUUID()}.tmp`;
   writeFileSync(tmp, JSON.stringify(data, null, 2));
   renameSync(tmp, analysisFile);
 }
@@ -364,7 +364,7 @@ export function saveState(
 ): void {
   const stateFile = getStateFile(workspaceAgent);
   mkdirSync(dirname(stateFile), { recursive: true });
-  const tmp = stateFile + ".tmp";
+  const tmp = stateFile + `.${randomUUID()}.tmp`;
   writeFileSync(tmp, JSON.stringify(state, null, 2));
   renameSync(tmp, stateFile);
 }

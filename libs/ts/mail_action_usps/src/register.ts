@@ -10,7 +10,7 @@ import type {
 
 import { isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
-import { processDigest, type DecideMailpieces } from "./analyze.js";
+import { processDigest, type DecideFacts, type DecideMailpieces } from "./analyze.js";
 
 function buildHandoffPrompt(
   result: Record<string, unknown>,
@@ -28,33 +28,15 @@ function buildHandoffPrompt(
     importance_breakdown: result.importance_breakdown ?? {},
     items: result.structured_items ?? [],
     ...(result.pre_delivery_decisions ? { pre_delivery_decisions: true } : {}),
-    notification_plan: result.notification_plan ?? [],
+    ...(result.pre_delivery_decisions ? {} : { notification_plan: result.notification_plan ?? [] }),
     memory_agent: memoryAgent,
     memory_written: memoryWritten,
     memory_file: memoryFile,
     vision_agent: visionAgent,
   };
 
-  let memoryInstruction: string;
-  if (memoryWritten) {
-    memoryInstruction =
-      `The USPS system already handled direct notification routing and wrote durable mail memory ` +
-      `under the ${memoryAgent} workspace` +
-      (memoryFile ? ` at ${memoryFile}.` : ".") +
-      " Do any non-notification follow-up that still matters.";
-  } else {
-    memoryInstruction =
-      `The USPS system already handled direct notification routing, but durable mail memory ` +
-      `has not been written yet. Store durable memory in the ${memoryAgent} workspace and ` +
-      `handle any non-notification follow-up that still matters.`;
-  }
-
-  const failures = (result.vision_failures as unknown[] | undefined)?.length ?? 0;
-  if (failures > 0) {
-    memoryInstruction +=
-      ` ${failures} scan image(s) could not be read by vision (see vision_failures); ` +
-      "mention that to Jeff rather than treating them as routine mail.";
-  }
+  const memoryInstruction = "Memory only. Never send, forward, retry, change criteria or contact anyone. " +
+    "The pipeline already handled notifications and operational warnings. Reply NO_REPLY.";
 
   return (
     "You are receiving structured USPS Informed Delivery analysis from the mail pipeline " +
@@ -73,27 +55,21 @@ export async function processUspsDigestAction(
   params: Record<string, unknown>,
 ): Promise<ActionResult[]> {
   const downloadDir = ctx.artifacts.download_dir as string | undefined;
-  const downloadedFiles = (ctx.artifacts.downloaded_files as string[]) ?? [];
   if (!downloadDir) {
     throw new Error("USPS action requires a downloaded digest directory");
   }
 
-  const artifactSummary =
-    downloadedFiles.length > 0
-      ? [...downloadedFiles].sort().join(", ")
-      : "no downloaded files";
-  ctx.logger(
-    `starting USPS digest processing for ${ctx.envelope.subject} ` +
-      `from ${ctx.envelope.sender_email} with artifacts: ${artifactSummary}`,
-  );
-
+  const modelFirst = params.priority_mode === "facts-v1";
+  let decideFacts: DecideFacts | undefined;
   let decideMailpieces: DecideMailpieces | undefined;
   const policyPath = params.decision_policy_module;
   if (typeof policyPath === "string" && isAbsolute(policyPath)) {
     try {
       const policy = await import(pathToFileURL(policyPath).href);
-      if (typeof policy.decideMailpieces !== "function") throw new Error("missing decision policy export");
-      decideMailpieces = policy.decideMailpieces;
+      if (modelFirst) {
+        if (typeof policy.decideFacts === "function") decideFacts = policy.decideFacts;
+      } else if (typeof policy.decideMailpieces !== "function") throw new Error("missing decision policy export");
+      else decideMailpieces = policy.decideMailpieces;
     } catch {
       ctx.logger("USPS mailpiece decision policy module unavailable");
     }
@@ -101,6 +77,7 @@ export async function processUspsDigestAction(
 
   const result = await processDigest({
     folder: downloadDir,
+    modelFirst, decideFacts, audit: line => ctx.logger(line),
     decideMailpieces,
     analysis: params.analysis as Array<Record<string, unknown>> | undefined,
     date: params.date as string | undefined,
@@ -130,6 +107,9 @@ export async function processUspsDigestAction(
   }
 
   if (result.incomplete) {
+    if (modelFirst) {
+      return [{ kind: "log", payload: { factsStatus: "incomplete", message: "USPS scans unavailable" } }];
+    }
     // Nothing was persisted or marked processed; tell Jeff and skip the handoff.
     const warning =
       `USPS digest ${result.date} could not be analyzed: ${result.reason}. ` +
@@ -141,19 +121,29 @@ export async function processUspsDigestAction(
   }
 
   const failures = (result.vision_failures as unknown[] | undefined)?.length ?? 0;
-  const handoffPrompt = buildHandoffPrompt(
-    result,
-    params.memory_agent as string,
-    params.vision_agent as string,
-  );
   const summary =
     `USPS digest ${result.date} analyzed: ` +
     `${result.images_analyzed ?? 0} image(s), ` +
     `${JSON.stringify(result.importance_breakdown ?? {})}` +
     (failures > 0 ? `, ${failures} vision failure(s)` : "");
 
+  // The runtime delivers agent replies. Once memory is written, facts mode
+  // returns only a status log, even if direct notification delivery failed.
+  if (modelFirst) {
+    const factsStatus = result.delivery_failures ? "delivery_failed" :
+      result.decision_failures || failures || !result.memory_written ? "incomplete" : "complete";
+    return [{ kind: "log", payload: {
+      factsStatus,
+      message: `${summary}, notifications sent ${result.notifications_sent}, status ${factsStatus}`,
+    } }];
+  }
+
   return [
     { kind: "log", payload: { message: summary } },
+    ...(result.decision_failures || failures ? [{
+      kind: "message" as const,
+      payload: { message: `⚠️ USPS ${result.date}: scan or decision unavailable. Review unresolved mail. Protected notices retain Important priority.` },
+    }] : []),
     {
       kind: "log",
       payload: {
@@ -178,7 +168,7 @@ export async function processUspsDigestAction(
       kind: "agent_handoff",
       payload: {
         agent: params.agent as string,
-        message: handoffPrompt,
+        message: buildHandoffPrompt(result, params.memory_agent as string, params.vision_agent as string),
         summary,
       },
     },
