@@ -32,7 +32,7 @@ export function withWorkspaceConfig<T>(
   return config ? workspaceConfig.run({ config, resolveWorkspace }, run) : run();
 }
 
-function openClawStateDir(): string {
+export function openClawStateDir(): string {
   const profile = process.env.OPENCLAW_PROFILE?.trim();
   const directory = profile && profile.toLowerCase() !== "default" ? `.openclaw-${profile}` : ".openclaw";
   return resolve(process.env.OPENCLAW_STATE_DIR?.trim() || join(homedir(), directory));

@@ -4,6 +4,7 @@
  * Flow: folder → parse HTML → vision-analyze images → apply rules → optional memory → notify
  */
 
+import { createHash } from "node:crypto";
 import {
   closeSync,
   existsSync,
@@ -14,6 +15,7 @@ import {
 } from "node:fs";
 import { extname, join, basename, relative } from "node:path";
 
+import { applyDecision, dimensions, validateFacts } from "./facts.js";
 import { getConfigFile, getWorkspaceRoot } from "./paths.js";
 import { parseDigestHtml, SCAN_IMAGE_RE } from "./parse-digest.js";
 import { analyzeViaAgent, validateAnalysis } from "./vision.js";
@@ -131,6 +133,11 @@ export type DecideMailpieces = (
   context: { date: string; configFile: string },
 ) => Promise<ReadonlyArray<MailpieceVerdict | undefined>>;
 
+export type DecideFacts = (
+  pieces: ReadonlyArray<Readonly<Record<string, unknown>>>,
+  context: { configFile: string; mainWorkspace: string },
+) => Promise<{ rubricVersion: string; verdicts: Array<(MailpieceVerdict & { confidence?: number }) | undefined> }>;
+
 export interface ProcessDigestOptions {
   folder: string;
   analysis?: Array<Record<string, unknown>>;
@@ -143,6 +150,9 @@ export interface ProcessDigestOptions {
   sendNotifications?: boolean;
   updateWorkflowState?: boolean;
   workspaceAgent?: string;
+  modelFirst?: boolean;
+  decideFacts?: DecideFacts;
+  audit?: (line: string) => void;
   decideMailpieces?: DecideMailpieces;
   memoryAgent?: string;
   visionAgent?: string;
@@ -201,62 +211,85 @@ export async function processDigest(
 
   // Build analysis for each image
   const items: Record<string, Record<string, unknown>> = {};
-  const [rules, rulesVersion] = loadRules({ workspaceAgent });
-
-  if (analysis !== undefined) {
-    // Provided mode
-    for (let i = 0; i < scanImages.length; i++) {
-      const img = scanImages[i];
-      const info: Record<string, unknown> =
-        i < analysis.length
-          ? { ...validateAnalysis(analysis[i]) }
-          : { ...validateAnalysis({}) };
-      info.guid = makeGuid(dateStr, img);
-      info.rules_version = rulesVersion;
-      info.vision_backend = "provided";
-      const applied = applyRules(info, rules);
-      items[img] = applied;
-    }
-  } else if (visionBackend === "skip") {
-    for (const img of scanImages) {
-      items[img] = {
-        sender: "Unknown",
-        addressee: "Unknown",
-        description: "Vision analysis skipped",
-        type: "scan",
-        importance: "unknown",
-        mail_class: "Unknown",
-        address_method: "",
-        guid: makeGuid(dateStr, img),
-        rules_version: rulesVersion,
-        vision_backend: "skip",
-      };
+  const modelFirst = options.modelFirst === true;
+  const audit = new Map<Record<string, unknown>, ReturnType<typeof applyDecision>>();
+  let rubricVersion: string | null = null;
+  if (modelFirst) {
+    for (const [index, img] of scanImages.entries()) {
+      let guid: string | undefined;
+      try {
+        const file = join(folder, img);
+        // Forwarding can rewrite both the CID and filename of a scan.
+        const bytes = readFileSync(file);
+        guid = createHash("sha256").update(bytes).digest("hex");
+        const size = dimensions(bytes, SCAN_IMAGE_RE.test(img));
+        const raw = analysis ? analysis[index] : visionBackend === "skip" ? null :
+          analyzeViaAgent(file, visionAgent!, `agent:${visionAgent}:usps-facts-${guid}`, true);
+        const facts = validateFacts(raw);
+        items[img] = { ...facts, size, guid, type: facts.kind, mail_class: facts.postage };
+      } catch {
+        items[img] = { guid: guid ?? makeGuid(dateStr, img), vision_error: "Invalid scan or facts", description: "Vision analysis failed" };
+      }
     }
   } else {
-    // Auto mode: one vision session per digest, separate from the agent's main session
-    const visionSession = `agent:${visionAgent}:usps-vision-${dateStr}`;
-    for (const img of scanImages) {
-      process.stderr.write(`  Analyzing ${img}...\n`);
-      let info: Record<string, unknown>;
-      try {
-        const raw = analyzeViaAgent(join(folder, img), visionAgent!, visionSession);
-        info = { ...validateAnalysis(raw as unknown as Record<string, unknown>) };
-      } catch (e) {
-        // Record as a failure, not routine mail; rules are not applied to it.
-        const err = String(e).slice(0, 200);
-        process.stderr.write(`  Vision analysis failed for ${img}: ${err}\n`);
-        info = {
-          ...validateAnalysis({}),
+    const [rules, rulesVersion] = loadRules({ workspaceAgent });
+
+    if (analysis !== undefined) {
+      // Provided mode
+      for (let i = 0; i < scanImages.length; i++) {
+        const img = scanImages[i];
+        const info: Record<string, unknown> =
+          i < analysis.length
+            ? { ...validateAnalysis(analysis[i]) }
+            : { ...validateAnalysis({}) };
+        info.guid = makeGuid(dateStr, img);
+        info.rules_version = rulesVersion;
+        info.vision_backend = "provided";
+        const applied = applyRules(info, rules);
+        items[img] = applied;
+      }
+    } else if (visionBackend === "skip") {
+      for (const img of scanImages) {
+        items[img] = {
+          sender: "Unknown",
+          addressee: "Unknown",
+          description: "Vision analysis skipped",
+          type: "scan",
           importance: "unknown",
-          description: "Vision analysis failed",
-          vision_error: err,
+          mail_class: "Unknown",
+          address_method: "",
+          guid: makeGuid(dateStr, img),
+          rules_version: rulesVersion,
+          vision_backend: "skip",
         };
       }
-      info.guid = makeGuid(dateStr, img);
-      info.rules_version = rulesVersion;
-      info.vision_backend = "openclaw_agent";
-      items[img] = info.vision_error ? info : applyRules(info, rules);
+    } else {
+      // Auto mode: one vision session per digest, separate from the agent's main session
+      const visionSession = `agent:${visionAgent}:usps-vision-${dateStr}`;
+      for (const img of scanImages) {
+        process.stderr.write(`  Analyzing ${img}...\n`);
+        let info: Record<string, unknown>;
+        try {
+          const raw = analyzeViaAgent(join(folder, img), visionAgent!, visionSession);
+          info = { ...validateAnalysis(raw as unknown as Record<string, unknown>) };
+        } catch (e) {
+          // Record as a failure, not routine mail; rules are not applied to it.
+          const err = String(e).slice(0, 200);
+          process.stderr.write(`  Vision analysis failed for ${img}: ${err}\n`);
+          info = {
+            ...validateAnalysis({}),
+            importance: "unknown",
+            description: "Vision analysis failed",
+            vision_error: err,
+          };
+        }
+        info.guid = makeGuid(dateStr, img);
+        info.rules_version = rulesVersion;
+        info.vision_backend = "openclaw_agent";
+        items[img] = info.vision_error ? info : applyRules(info, rules);
+      }
     }
+
   }
 
   const visionFailures = Object.entries(items)
@@ -271,6 +304,11 @@ export async function processDigest(
   const expectsScans =
     parsed.image_cids.length > 0 || (parsed.mail_count > 0 && !parsed.has_no_image);
   if (expectsScans && analyzedCount === 0) {
+    if (modelFirst) {
+      for (const item of Object.values(items)) {
+        options.audit?.(JSON.stringify({ id: item.guid, rubricVersion, ...applyDecision(item), send: "held" }));
+      }
+    }
     const reason =
       scanImages.length === 0
         ? `no scan images found (mail_count=${parsed.mail_count}, ` +
@@ -292,7 +330,33 @@ export async function processDigest(
   }
 
   const recipients = new Map<Record<string, unknown>, string>();
-  if (decideMailpieces) {
+  if (modelFirst) {
+    const eligible = Object.values(items).filter(item => !item.vision_error);
+    let verdicts: Awaited<ReturnType<DecideFacts>>["verdicts"] = [];
+    if (options.decideFacts && eligible.length) {
+      try {
+        const result = await options.decideFacts(
+          eligible.map(({ description, ...facts }) => facts),
+          { configFile: getConfigFile(workspaceAgent), mainWorkspace: getWorkspaceRoot("main") },
+        );
+        if (/^[a-f0-9]{64}$/.test(result.rubricVersion) && result.verdicts.length === eligible.length) {
+          rubricVersion = result.rubricVersion;
+          verdicts = result.verdicts;
+        }
+      } catch {
+        // A missing module or invalid rubric must never select legacy rules.
+      }
+    }
+    let nextVerdict = 0;
+    for (const item of Object.values(items)) {
+      const verdict = item.vision_error ? undefined : verdicts[nextVerdict++];
+      const decision = applyDecision(item, verdict);
+      audit.set(item, decision);
+      item.importance = decision.importance;
+      item.rubricVersion = rubricVersion;
+      if (verdict?.recipient) recipients.set(item, verdict.recipient);
+    }
+  } else if (decideMailpieces) {
     const eligible = Object.values(items).filter((item) =>
       !item.vision_error && item.vision_backend !== "skip"
     );
@@ -345,6 +409,7 @@ export async function processDigest(
   if (sendNotifications) {
     notifications = routeAndNotify(dateStr, Object.values(items), {
       dryRun,
+      trackDelivery: modelFirst,
       workspaceAgent,
       defaultChannel,
       defaultTarget,
@@ -352,8 +417,17 @@ export async function processDigest(
     });
   }
 
+  let deliveryFailures = 0;
+  for (const [item, decision] of audit) {
+    const delivery = notifications.find(entry => entry.items.includes(item));
+    const send = dryRun || !sendNotifications ? "disabled" : delivery?.skipped ? "already_sent" :
+      delivery?.sent ? "sent" : ["urgent", "high"].includes(String(item.importance)) ? "failed" : "quiet";
+    if (send === "failed") deliveryFailures++;
+    options.audit?.(JSON.stringify({ id: item.guid, rubricVersion, ...decision, send }));
+  }
+
   // Update workflow state
-  if (updateWorkflowState && !dryRun) {
+  if (updateWorkflowState && !dryRun && !deliveryFailures) {
     updateState({
       messageId,
       dateProcessed: dateStr,
@@ -374,7 +448,10 @@ export async function processDigest(
     images_analyzed: analyzedCount,
     vision_failures: visionFailures,
     importance_breakdown: impCounts,
-    pre_delivery_decisions: !!decideMailpieces,
+    model_first: modelFirst,
+    pre_delivery_decisions: modelFirst || !!decideMailpieces,
+    delivery_failures: deliveryFailures,
+    decision_failures: [...audit.values()].filter(d => d.fallback).length,
     structured_items: Object.entries(items).map(([fname, info]) => ({
       image: fname,
       ...info,
