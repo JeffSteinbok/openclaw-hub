@@ -42,7 +42,25 @@ plan and expected restart. Require explicit approval for this exact upgrade.
 Honor holds until explicitly lifted. Recheck the plan immediately before
 applying. If it changes, preview again and obtain fresh approval.
 
-Run `openclaw update` from a session that can survive a gateway restart.
+If the upgrade includes official npm plugins, skip the automatic restart
+path below. From a session independent of the Gateway:
+
+1. Verify each target version and integrity hash against npm metadata.
+   Stop if an unversioned update would miss the approved target.
+2. Stop the Gateway and snapshot all `plugins.installs.*` registry records
+   before applying the approved core upgrade offline. Keep the Gateway
+   stopped and use the target CLI to run `openclaw plugins update <id> ...`
+   with only the approved official plugin IDs. Version arguments pin
+   selectors that core rewrites at startup, triggering a plugin reload.
+3. Before startup, check only the approved official plugin IDs being updated
+   for the original bare package name in `spec`, the exact `package@version`
+   in `resolvedSpec`, and matching target `version` and `integrity`. Require
+   all other registry records to match the pre-upgrade snapshot exactly.
+   Leave the Gateway stopped on any mismatch or missing evidence.
+4. Start the Gateway and monitor its logs through verification. Treat any
+   further plugin reload as an upgrade failure, even if initial probes pass.
+
+Otherwise, run `openclaw update` from a session that can survive a gateway restart.
 Stop on unexpected prompts. Inspect the result for errors and plugin
 sync warnings.
 
