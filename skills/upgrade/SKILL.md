@@ -72,3 +72,18 @@ baseline. Report any mismatch, failed probe or plugin warning. On failure,
 stop and offer the recovery plan, including restoration of compatible state
 if migrations ran. Obtain separate approval before rollback or restore.
 Repeat the health checks after recovery.
+
+## Retain recovery copies
+
+Keep rehearsals, temporary files and older snapshots outside new backups.
+Preserve the current and previous managed releases, plugin packages and
+the inputs needed to reinstall dependencies. Verify that a restore can
+recover the credentials, memory and databases before relying on the copy.
+
+Only after a successful upgrade and passing health checks, use the owner's
+approved retention procedure. A simple default is two verified pre-upgrade
+backups and two verified rollback directories per component. Preview the
+removals first. Preserve shared copies still needed by another component,
+incident evidence and anything of uncertain origin. Leave scheduled and
+offsite backups to their own rotation. Without authorization, report the
+candidates and stop before deletion.
