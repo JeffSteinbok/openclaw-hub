@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-18
+
+- Keep Chromium PDF rendering in Reporting and HTML to PDF out of the macOS login keychain.
+
 ## 2026-12-13
 
 - Include Image Annotation 1.0.0 in the release bundle.
