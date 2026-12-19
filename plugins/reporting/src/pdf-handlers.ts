@@ -119,6 +119,8 @@ export async function htmlToPdf(
 
   const args = [
     "--headless",
+    "--use-mock-keychain",
+    "--password-store=basic",
     "--no-sandbox",
     "--disable-gpu",
     `--print-to-pdf=${outputPath}`,
