@@ -16,13 +16,13 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "carapace-plugin-sdk": "^3.4.1",
+    "carapace-plugin-sdk": "^3.4.2",
     "html-to-text": "^10.0.1"
   },
   "devDependencies": {
     "@sinclair/typebox": "^0.34.52",
     "@types/html-to-text": "^9.0.4",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "tsup": "^9.0.0",
     "typescript": "^7",
     "vitest": "^5.1.2"
