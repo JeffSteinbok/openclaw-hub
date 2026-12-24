@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-19
+
+- Add guidance to the Upgrade skill on verifying recovery copies and retiring old rollbacks after health checks pass.
+
 ## 2026-12-18
 
 - Keep Chromium PDF rendering in Reporting and HTML to PDF out of the macOS login keychain.
