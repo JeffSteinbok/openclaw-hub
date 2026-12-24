@@ -5,6 +5,7 @@
  * Config is passed in; handlers never read env vars or plugin APIs directly.
  */
 
+import { freshCalendarResponse } from "../../calendar-response.js";
 import https from "node:https";
 import http from "node:http";
 
@@ -21,11 +22,11 @@ export interface OutlookWorkCalendarConfig {
 // HTTP helpers
 // ---------------------------------------------------------------------------
 
-function httpPost(url: string, body: string, headers: Record<string, string>): Promise<{ status: number; body: string }> {
+function httpPost(url: string, body: string, headers: Record<string, string>): Promise<{ status: number; body: string; fresh: boolean }> {
   return new Promise((resolve, reject) => {
     const mod = url.startsWith("https") ? https : http;
     const req = mod.request(url, { method: "POST", headers, timeout: 30_000 }, res => {
-      let data = ""; res.on("data", (c: Buffer) => data += c); res.on("end", () => resolve({ status: res.statusCode ?? 0, body: data }));
+      let data = ""; res.on("data", (c: Buffer) => data += c); res.on("end", () => resolve({ status: res.statusCode ?? 0, body: data, fresh: freshCalendarResponse(res) }));
     });
     req.on("error", reject); req.on("timeout", () => { req.destroy(); reject(new Error("timeout")); }); req.write(body); req.end();
   });
@@ -154,7 +155,7 @@ export async function fetchWorkCalendar(
   }
   if (params.availability !== undefined) {
     const { Items, IncludesLastItemInRange, TotalItemsInView } = message.RootFolder;
-    if (params.availability !== "America/Los_Angeles" || !Array.isArray(Items) ||
+    if (!res.fresh || params.availability !== "America/Los_Angeles" || !Array.isArray(Items) ||
         data?.Body?.ResponseMessages?.Items?.length !== 1 || message.ResponseClass !== "Success" ||
         (message.ResponseCode && message.ResponseCode !== "NoError") || IncludesLastItemInRange === false ||
         (TotalItemsInView !== undefined && TotalItemsInView !== Items.length)) {

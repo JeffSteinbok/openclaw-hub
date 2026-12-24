@@ -5,6 +5,8 @@
  * Config is passed in; handlers never read env vars or plugin APIs directly.
  */
 
+import { freshCalendarResponse } from "../../calendar-response.js";
+import { RRuleTemporal } from "rrule-temporal";
 import ical from "node-ical";
 import https from "node:https";
 import http from "node:http";
@@ -52,13 +54,14 @@ export interface CalendarError {
 // HTTP helper
 // ---------------------------------------------------------------------------
 
-export function httpGet(url: string, ms = 30_000): Promise<string> {
+export function httpGet(url: string, ms = 30_000, availability = false): Promise<string> {
   return new Promise((resolve, reject) => {
     const mod = url.startsWith("https") ? https : http;
     const req = mod.get(url, { timeout: ms }, (res) => {
       let data = "";
       res.on("data", (c: Buffer) => (data += c));
       res.on("end", () => {
+        if (availability && !freshCalendarResponse(res)) return reject(new Error("Calendar coverage unavailable"));
         if ((res.statusCode ?? 0) >= 200 && (res.statusCode ?? 0) < 300) resolve(data);
         else reject(new Error(`HTTP ${res.statusCode}`));
       });
@@ -148,6 +151,41 @@ export function resolveUrl(url: string): string {
 // Handler
 // ---------------------------------------------------------------------------
 
+// node-ical can silently reduce an invalid rule to a single occurrence. Check
+// the original rule before parsing, then require the same number of series.
+function checkRules(calendar: string) {
+  if (/^RECURRENCE-ID.*;RANGE\s*=/mi.test(calendar)) throw new Error("Unsupported recurrence range");
+  const rules = calendar.match(/^RRULE.*$/gmi) ?? [];
+  for (const rule of rules) {
+    const parts = rule.slice(6).split(";");
+    const keys = parts.map(part => part.split("=")[0]);
+    if (!rule.startsWith("RRULE:") || !keys.includes("FREQ") || new Set(keys).size !== keys.length ||
+        parts.some(part => !/^(FREQ|INTERVAL|COUNT|UNTIL|WKST|BYDAY|BYMONTH|BYMONTHDAY|BYSETPOS)=[A-Z0-9,+-]+$/.test(part)) ||
+        !parts.some(part => /^FREQ=(DAILY|WEEKLY|MONTHLY|YEARLY)$/.test(part))) {
+      throw new Error("Unsupported recurrence rule");
+    }
+    // Some parsers silently discard out-of-range selectors or empty list items.
+    for (const part of parts) {
+      const [key, value] = part.split("=");
+      const max = { BYMONTH: 12, BYMONTHDAY: 31, BYSETPOS: 366 }[key];
+      if (value.split(",").some(v => !v) ||
+          (["COUNT", "INTERVAL"].includes(key) && (!/^\d+$/.test(value) || Number(value) < 1 || !Number.isSafeInteger(Number(value)))) ||
+          (max && value.split(",").some(v => !/^[+-]?\d+$/.test(v) || Number(v) === 0 ||
+            Math.abs(Number(v)) > max || (key === "BYMONTH" && Number(v) < 1)))) {
+        throw new Error("Invalid recurrence selector");
+      }
+    }
+    // Validate grammar independently of Windows TZIDs handled by node-ical.
+    const start = /UNTIL=\d{8}(;|$)/.test(rule) ? "DTSTART;VALUE=DATE:19700101" : "DTSTART:19700101T000000Z";
+    try {
+      new RRuleTemporal({ strict: true, rruleString: start + "\n" + rule });
+    } catch {
+      throw new Error("Invalid recurrence rule");
+    }
+  }
+  return rules.length;
+}
+
 // Listing is intentionally lightweight. Availability must also account for
 // earlier starts, recurrence exceptions, transparency and calendar-day ends.
 export function busyIntervals(raw: string, from: Date, until: Date) {
@@ -160,19 +198,29 @@ export function busyIntervals(raw: string, from: Date, until: Date) {
       count > 5000 || until.getTime() - from.getTime() > 9 * 86400_000) {
     throw new Error("Calendar coverage unavailable");
   }
+  let remainingRules = checkRules(calendar);
   const events = [];
   let seen = 0;
   for (const item of Object.values(ical.sync.parseICS(ics))) {
     if (item?.type !== "VEVENT") continue;
+    if (item.rrule) remainingRules--;
+    if (item.recurrenceid || (item.recurrences && !item.rrule)) throw new Error("Incomplete series");
     // An override can be indexed by both day and instant.
     const entries = new Set([item, ...Object.values(item.recurrences ?? {})]);
     seen += entries.size;
+    const overlappingOverrides = [];
     for (const event of entries) {
-      if (!event.uid || !(event.start < event.end)) throw new Error("Invalid calendar interval");
+      if (!event.uid || !(event.start instanceof Date && event.end instanceof Date && event.start < event.end)) {
+        throw new Error("Invalid calendar interval");
+      }
+      if (event !== item && event.start < until && event.end > from) overlappingOverrides.push(event);
     }
-    for (const { start, end, isFullDay, event } of ical.expandRecurringEvent(item, {
+    const instances = ical.expandRecurringEvent(item, {
       from, to: new Date(until.getTime() - 1), expandOngoing: true,
-    })) {
+    });
+    const expanded = new Set(instances.map(instance => instance.event as object));
+    if (overlappingOverrides.some(event => !expanded.has(event))) throw new Error("Dropped calendar override");
+    for (const { start, end, isFullDay, event } of instances) {
       if (events.length >= 5000) throw new Error("Too many calendar events");
       events.push({
         start: isFullDay ? localDate(start) : start.toISOString(),
@@ -182,7 +230,7 @@ export function busyIntervals(raw: string, from: Date, until: Date) {
       });
     }
   }
-  if (seen !== count) throw new Error("Incomplete calendar");
+  if (seen !== count || remainingRules !== 0) throw new Error("Incomplete calendar");
   return events;
 }
 
@@ -227,7 +275,7 @@ export async function fetchCalendarEvents(
 
   if (!icsUrl) return { error: "Calendar URL is empty or env var not set" };
 
-  const ics = await httpGet(icsUrl);
+  const ics = await httpGet(icsUrl, 30_000, params.availability !== undefined);
   if (params.availability !== undefined) {
     if (!params.after || !params.before || params.availability !== Intl.DateTimeFormat().resolvedOptions().timeZone ||
         localDate(startDt) !== params.after) return { error: "Calendar coverage unavailable" };

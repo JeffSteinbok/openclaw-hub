@@ -91,7 +91,7 @@ without calling EWS.
 
 ### `outlook_work_calendar_fetch`
 
-Set `availability` to `America/Los_Angeles` for busy intervals without event details. This mode requires a successful response with an explicit event array and rejects reported partial coverage.
+Set `availability` to `America/Los_Angeles` for busy intervals without event details. This mode requires a successful response with an explicit event array and rejects stale HTTP responses and reported partial coverage.
 
 - `days` — optional rolling window including today (default `7`, maximum `28`). Digit-only strings such as `"28"` are converted to numbers. When you supply `after` without `before`, `days` values above `28` are rejected.
 - `after` and `before` — inclusive Pacific dates in YYYY-MM-DD. Use the same date for a single day.

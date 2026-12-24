@@ -5,9 +5,10 @@ import { EventEmitter } from "node:events";
 
 afterEach(() => vi.restoreAllMocks());
 
-function mockHttp(body: string, statusCode = 200) {
+function mockHttp(body: string, statusCode = 200, headers = {}) {
   const res = new EventEmitter() as NodeJS.EventEmitter & { statusCode: number };
   res.statusCode = statusCode;
+  Object.assign(res, { headers });
   const req = new EventEmitter() as NodeJS.EventEmitter & { destroy: () => void };
   req.destroy = vi.fn();
   vi.spyOn(http, "get").mockImplementationOnce((_url, _opts, cb) => {
@@ -249,4 +250,34 @@ it("counts recurrence overrides once and uses their moved times", async () => {
   ].join("\r\n");
   expect(busyIntervals(data, new Date("2026-12-16"), new Date("2026-12-17")))
     .toMatchObject([{ start: "2026-12-16T14:00:00.000Z", end: "2026-12-16T15:00:00.000Z" }]);
+});
+
+it.each([
+  [206, {}],
+  [200, { age: "120", "cache-control": "public, max-age=60" }],
+  [200, { age: "301" }],
+  [200, { "content-range": "bytes 0-120/500" }],
+])("refuses partial or stale ICS coverage (%i, %j)", async (status, headers) => {
+  mockHttp("BEGIN:VCALENDAR\nVERSION:2.0\nEND:VCALENDAR", status, headers);
+  const { api } = await loadPlugin();
+  const result = resultText(await api.tools.ics_calendar_fetch.execute("id", {
+    url: "https://example.test/calendar", availability: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    after: "2026-12-17", before: "2026-12-17",
+  }));
+  expect(result.error).toBeTruthy();
+  expect(result.complete).toBeUndefined();
+});
+
+it.each([
+  "RRULE:FREQ=DAILY;COUNT=0", "RRULE:FREQ=YEARLY;BYMONTHDAY=32",
+  "RRULE:FREQ=INVALID", "RRULE:FREQ=WEEKLY;INTERVAL=0", "RRULE:FREQ=DAILY;COUNT=bad",
+  "RRULE:FREQ=DAILY;UNKNOWN=X", "RRULE:FREQ=DAILY\nRRULE:FREQ=WEEKLY",
+  "RRULE:FREQ=DAILY\nEND:VEVENT\nBEGIN:VEVENT\nUID:s\nRECURRENCE-ID;RANGE=THISANDFUTURE:20261216T120000Z\nDTSTART:20261216T140000Z\nDTEND:20261216T150000Z",
+])("refuses unsupported or dropped recurrence data (%s)", async rule => {
+  const { busyIntervals } = await import("../src/handlers.js");
+  const data = [
+    "BEGIN:VCALENDAR", "VERSION:2.0", "BEGIN:VEVENT", "UID:s", "DTSTART:20261215T120000Z",
+    "DTEND:20261215T130000Z", rule, "END:VEVENT", "END:VCALENDAR",
+  ].join("\n");
+  expect(() => busyIntervals(data, new Date("2026-12-17"), new Date("2026-12-18"))).toThrow();
 });
