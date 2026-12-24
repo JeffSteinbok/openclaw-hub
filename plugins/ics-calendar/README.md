@@ -110,7 +110,9 @@ restricted.
 
 For availability, supply `availability` with the host IANA timezone and explicit inclusive `after` and `before` dates. The result includes overlapping intervals, exclusive all-day ends, transparency and cancellation. It omits titles. Ordinary listings use their existing parser.
 
-Availability requires complete, fresh HTTP responses and explicit starts and ends. Supported times are dates, UTC, floating local times and unambiguous times in recognized IANA zones. Embedded timezone definitions, alarms, unknown properties, clock gaps and repeated wall times make the feed unavailable.
+Availability requires complete, fresh HTTP responses and explicit starts and ends. Supported times are dates, UTC, floating local times and unambiguous times in recognized IANA zones. Alarms, unknown properties, clock gaps and repeated wall times make the feed unavailable.
+
+For published feeds, the parser accepts the TripIt display description and cache duration headers. It checks Outlook busy, all-day and instance flags against transparency, date types and recurrence fields. Embedded Outlook time zones must match the supported Pacific or Mountain offset pairs and the complete March and November transition rules. Each relevant year must agree with the IANA transitions, including years referenced by exclusions and moved events. The timezone label only links a value to its definition.
 
 Supported recurrences are daily, weekly, monthly or yearly, with an optional interval and either a count or an inclusive end matching the start type. Weekly rules may specify weekdays and week start. Exact exclusions and single-instance moves must match the series. Unsupported selectors, added recurrence dates and range overrides invalidate the entire result. Expansion is bounded to 10,000 days per series and 50,000 occurrences per feed.
 
