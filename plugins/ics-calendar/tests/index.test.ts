@@ -281,3 +281,17 @@ it.each([
   ].join("\n");
   expect(() => busyIntervals(data, new Date("2026-12-17"), new Date("2026-12-18"))).toThrow();
 });
+
+it.each([
+  "DTSTART:20261223T160000Z\nDTEND:20261223T170000Z\nRRULE:FREQ=DAILY;UNTIL=20261224T180000ZZ",
+  "DTSTART;TZID=Custom-Eastern:20261223T090000\nDTEND;TZID=Custom-Eastern:20261223T100000",
+])("marks the entire feed unavailable on an unresolvable event %s", async body => {
+  mockHttp(["BEGIN:VCALENDAR", "VERSION:2.0", "BEGIN:VEVENT", "UID:bad", body,
+    "END:VEVENT", "END:VCALENDAR"].join("\r\n"));
+  const { api } = await loadPlugin();
+  const result = resultText(await api.tools.ics_calendar_fetch.execute("id", {
+    url: "https://example.test/calendar", availability: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    after: "2026-12-24", before: "2026-12-24",
+  }));
+  expect(result).toEqual({ error: "Calendar coverage unavailable" });
+});

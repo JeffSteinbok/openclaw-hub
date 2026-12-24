@@ -31,3 +31,10 @@ it("requires every feed, valid boundaries, freshness, complete coverage and boun
   await expect(run(async () => feed, { ...request, minutes: 481 })).rejects.toThrow();
   await expect(run(async () => feed, { ...request, end: "2026-04-30T11:00Z" })).rejects.toThrow();
 });
+
+it("rejects the whole query even when an invalid interval was marked free or canceled", async () => {
+  for (const attrs of [{ is_cancelled: true, busy_type: "busy" }, { is_cancelled: false, busy_type: "free" }]) {
+    const event = { start: "2026-03-08T02:30:00", end: "2026-03-08T03:30:00", is_all_day: false, ...attrs };
+    await expect(run(async () => ({ ...feed, count: 1, events: [event] }))).rejects.toThrow();
+  }
+});

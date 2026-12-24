@@ -53,10 +53,10 @@ export async function findFreeTime(input: unknown, sources: InvokeCall[], agent:
     if (result.start_date !== after || result.end_date !== before || result.count !== result.events.length ||
         Math.abs(age) > 300_000) throw new Error("Incomplete feed");
     for (const event of result.events) {
-      if (event.is_cancelled || event.busy_type.toLowerCase() === "free") continue;
       const from = instant(event.start, event.is_all_day, zone);
       const to = instant(event.end, event.is_all_day, zone);
       if (from >= to) throw new Error("Invalid event");
+      if (event.is_cancelled || event.busy_type.toLowerCase() === "free") continue;
       if (from < end && to > start) busy.push([from, to]);
     }
   }
