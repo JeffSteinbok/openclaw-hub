@@ -82,6 +82,8 @@ within about 2.5 seconds after connecting. It sends at most one service call.
 | `ask` | Send `prompt` to an agent (`agent`, or the tool's own) and return its reply. `{param}` placeholders are filled with validated values; strings are JSON-quoted so they read as data |
 | `send` | Send to a named destination from the private destinations file; no model involved |
 | `reminder` | Schedule a one-shot message. Configure `defaultChannel` and a `destinations` map from each allowed channel (`imessage` or `discord`) to a private named destination |
+| `availability` | Required source calls for the read-only `find_free_time` tool. Use `ics_calendar_fetch` with only `args.calendar_id`, or `outlook_work_calendar_fetch` without arguments |
+| `manageReminder` | Set to true for `list_reminders` (read), `cancel_reminder` or `reschedule_reminder` (change) |
 | `params` | `enum`, `date` (YYYY-MM-DD) or `string` (with `maxLength`). A `read` tool that asks an agent can't take free text |
 
 A reminder action exposes `text`, a future ISO 8601 `time` with a UTC offset, and
@@ -92,6 +94,20 @@ Gateway `send` method as messaging. The configured recipient must still match th
 one selected at scheduling. An interrupted or failed send leaves a private
 `.sending` record for inspection. The bridge does not automatically resend an
 unconfirmed delivery.
+
+Grant each tool separately in `clientTools`. The authenticated subject and client
+registration jointly own new reminders. All chats using that registration share them.
+Legacy jobs still deliver but cannot be managed. Listing returns at most 20 pending IDs,
+times, channels and 120-character untrusted previews. Confirm ambiguous requests
+before supplying an exact ID for cancellation or an ID and offset-aware future
+`time` for rescheduling. Neither action changes a route or a message.
+
+For `find_free_time`, send offset-aware future `start` and `end` within seven days of
+each other and `minutes` (5–480). Up to three gaps are returned in the configured
+timezone. Use updated calendar plugins on Node 24. ICS uses the host timezone,
+which must match the bridge, and published work calendars use Pacific time.
+Each source must return fresh coverage for the requested dates. Missing coverage
+or unsupported calendar data prevents a suggestion.
 
 ## Setup
 

@@ -45,6 +45,8 @@ export interface ToolSpec {
   dateRange?: boolean;
   ask?: { agent?: string; prompt: string };
   send?: boolean;
+  availability?: InvokeCall[];
+  manageReminder?: true;
   /** Channel names mapped to existing private destinations for one-shot delivery. */
   reminder?: { defaultChannel: string; destinations: Record<string, string> };
 }
@@ -83,8 +85,22 @@ export function parseConfig(raw: unknown): BridgeConfig {
     names.add(t.name);
     if (!t.description) fail(`${t.name}: description is required`);
     if (t.kind !== "read" && t.kind !== "change") fail(`${t.name}: kind must be "read" or "change"`);
-    const actions = [t.invoke ? 1 : 0, t.ask ? 1 : 0, t.send ? 1 : 0, t.reminder ? 1 : 0].reduce((a, b) => a + b, 0);
-    if (actions !== 1) fail(`${t.name}: needs exactly one of invoke, ask, send, reminder`);
+    const managed = ["list_reminders", "cancel_reminder", "reschedule_reminder"].includes(t.name);
+    if ((managed || t.manageReminder !== undefined) &&
+        (!managed || t.manageReminder !== true || t.kind !== (t.name === "list_reminders" ? "read" : "change"))) {
+      fail("invalid reminder management action");
+    }
+    if (t.name === "find_free_time" || t.availability !== undefined) {
+      if (t.name !== "find_free_time" || t.kind !== "read" || !Array.isArray(t.availability) ||
+          !t.availability.length || t.availability.some(call => !call || !(
+            (call.tool === "ics_calendar_fetch" && typeof call.args?.calendar_id === "string" &&
+              !!call.args.calendar_id && Object.keys(call.args).length === 1) ||
+            (call.tool === "outlook_work_calendar_fetch" && !call.args)))) {
+        fail("invalid availability sources");
+      }
+    }
+    const actions = [t.invoke, t.ask, t.send, t.reminder, t.availability, t.manageReminder];
+    if (actions.filter(Boolean).length !== 1) fail(`${t.name}: needs exactly one action`);
     if (t.invoke && (!Array.isArray(t.invoke) || t.invoke.some((call) => typeof call?.tool !== "string"))) {
       fail(`${t.name}: invoke must be a list of { tool, args? }`);
     }

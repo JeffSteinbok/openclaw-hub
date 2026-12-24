@@ -35,6 +35,8 @@
     }
   },
   "dependencies": {
-    "carapace-plugin-sdk": "^3.4.2"
+    "carapace-plugin-sdk": "^3.4.2",
+    "rrule-temporal": "^2.3.2",
+    "temporal-polyfill": "^1.0.9"
   }
 }

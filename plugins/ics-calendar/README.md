@@ -108,6 +108,12 @@ restricted.
 
 ### `ics_calendar_fetch`
 
+For availability, supply `availability` with the host IANA timezone and explicit inclusive `after` and `before` dates. The result includes overlapping intervals, exclusive all-day ends, transparency and cancellation. It omits titles. Ordinary listings use their existing parser.
+
+Availability requires complete, fresh HTTP responses and explicit starts and ends. Supported times are dates, UTC, floating local times and unambiguous times in recognized IANA zones. Embedded timezone definitions, alarms, unknown properties, clock gaps and repeated wall times make the feed unavailable.
+
+Supported recurrences are daily, weekly, monthly or yearly, with an optional interval and either a count or an inclusive end matching the start type. Weekly rules may specify weekdays and week start. Exact exclusions and single-instance moves must match the series. Unsupported selectors, added recurrence dates and range overrides invalidate the entire result. Expansion is bounded to 10,000 days per series and 50,000 occurrences per feed.
+
 - `calendar_id` — configured calendar id to fetch
 - `days` — number of days ahead to fetch (default `7`); ignored when `before` is given
 - `after` — first day to include, `YYYY-MM-DD` (default today)

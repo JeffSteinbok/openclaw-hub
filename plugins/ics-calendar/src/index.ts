@@ -46,8 +46,9 @@ export const createEntry = definePlugin({
         days: Type.Optional(Type.Integer({ description: "Number of days ahead to fetch (default 7). Ignored when before is given.", default: 7 })),
         after: Type.Optional(Type.String({ description: "First day to include (ISO date, e.g. 2026-03-01). Defaults to today." })),
         before: Type.Optional(Type.String({ description: "Last day to include, inclusive (ISO date). Pass the same value as `after` to query a single day." })),
+        availability: Type.Optional(Type.String({ description: "Return only busy intervals for availability in this IANA timezone." })),
       }),
-      async execute({ calendar_id, url, label, days, after, before }, config, ctx) {
+      async execute({ availability, calendar_id, url, label, days, after, before }, config, ctx) {
         try {
           // An ad-hoc url is checked as the pseudo-calendar "_url" (it takes
           // precedence over calendar_id in the handler, so check it first).
@@ -65,7 +66,7 @@ export const createEntry = definePlugin({
           const pluginConfig: IcsCalendarConfig = {
             calendars: config.calendars ?? [],
           };
-          return await fetchCalendarEvents({ calendar_id, url, label, days, after, before }, pluginConfig);
+          return await fetchCalendarEvents({ availability, calendar_id, url, label, days, after, before }, pluginConfig);
         } catch (e) {
           return { error: (e as Error).message };
         }

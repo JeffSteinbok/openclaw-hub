@@ -12,9 +12,10 @@ function requestedWindow() {
   return body.Body.Paging as { StartDate: string; EndDate: string };
 }
 
-function mockHttp(body: string, statusCode = 200) {
+function mockHttp(body: string, statusCode = 200, headers = {}) {
   const res = new EventEmitter() as NodeJS.EventEmitter & { statusCode: number };
   res.statusCode = statusCode;
+  Object.assign(res, { headers });
   const req = new EventEmitter() as NodeJS.EventEmitter & { destroy:()=>void; end:()=>void; write:ReturnType<typeof vi.fn> };
   req.destroy = vi.fn(); req.end = vi.fn(); req.write = vi.fn();
   lastRequest = req;
@@ -149,6 +150,17 @@ describe("outlook_work_calendar_fetch", () => {
     expect(result.error).toContain(message);
   });
 
+  it.each([
+    [{}, false], [{ Items: [], IncludesLastItemInRange: false }, false], [{ Items: [] }, true],
+  ])("distinguishes missing or partial work feeds from empty ones (%j)", async (RootFolder, expected) => {
+    mockHttp(JSON.stringify({ Body: { ResponseMessages: { Items: [{ ResponseClass: "Success", RootFolder }] } } }));
+    const { api } = await loadPlugin();
+    const result = resultText(await api.tools.outlook_work_calendar_fetch.execute("id", {
+      availability: "America/Los_Angeles", days: 1,
+    }));
+    expect(!!result.complete).toBe(expected);
+  });
+
   it("supports past date ranges, which the days window cannot reach", async () => {
     mockHttp(WORK_EVENTS_RESPONSE);
     const { api } = await loadPlugin();
@@ -157,4 +169,23 @@ describe("outlook_work_calendar_fetch", () => {
     expect(win.StartDate).toBe("2020-01-01T00:00:00.000");
     expect(win.EndDate).toBe("2020-02-01T00:00:00.000");
   });
+});
+
+it.each([
+  [206, {}],
+  [200, { age: "120", "cache-control": "public, max-age=60" }],
+  [200, { expires: "Wed, 01 Jan 2020 00:00:00 GMT" }],
+  [200, { "content-range": "bytes 0-120/500" }],
+])("refuses partial or stale work coverage (%i, %j)", async (status, headers) => {
+  vi.stubEnv("OUTLOOK_WORK_CALENDAR_URL", "https://example.test");
+  vi.stubEnv("OUTLOOK_WORK_FOLDER_ID", "folder");
+  mockHttp(JSON.stringify({ Body: { ResponseMessages: { Items: [
+    { ResponseClass: "Success", RootFolder: { Items: [] } },
+  ] } } }), status, headers);
+  const { api } = await loadPlugin();
+  const result = resultText(await api.tools.outlook_work_calendar_fetch.execute("id", {
+    availability: "America/Los_Angeles", days: 1,
+  }));
+  expect(result.error).toMatch(/coverage unavailable/);
+  expect(result.complete).toBeUndefined();
 });

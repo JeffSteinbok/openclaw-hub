@@ -5,6 +5,9 @@
  * Config is passed in; handlers never read env vars or plugin APIs directly.
  */
 
+import { freshCalendarResponse } from "../../calendar-response.js";
+import { busyIntervals } from "./availability.js";
+export { busyIntervals } from "./availability.js";
 import https from "node:https";
 import http from "node:http";
 
@@ -51,13 +54,14 @@ export interface CalendarError {
 // HTTP helper
 // ---------------------------------------------------------------------------
 
-export function httpGet(url: string, ms = 30_000): Promise<string> {
+export function httpGet(url: string, ms = 30_000, availability = false): Promise<string> {
   return new Promise((resolve, reject) => {
     const mod = url.startsWith("https") ? https : http;
     const req = mod.get(url, { timeout: ms }, (res) => {
       let data = "";
       res.on("data", (c: Buffer) => (data += c));
       res.on("end", () => {
+        if (availability && !freshCalendarResponse(res)) return reject(new Error("Calendar coverage unavailable"));
         if ((res.statusCode ?? 0) >= 200 && (res.statusCode ?? 0) < 300) resolve(data);
         else reject(new Error(`HTTP ${res.statusCode}`));
       });
@@ -148,9 +152,12 @@ export function resolveUrl(url: string): string {
 // ---------------------------------------------------------------------------
 
 export async function fetchCalendarEvents(
-  params: { calendar_id?: string; url?: string; label?: string; days?: number; after?: string; before?: string },
+  params: { availability?: string; calendar_id?: string; url?: string; label?: string; days?: number; after?: string; before?: string },
   config: IcsCalendarConfig,
-): Promise<CalendarFetchResult | CalendarError> {
+): Promise<CalendarFetchResult | CalendarError | {
+  complete: true; fetched_at: string; start_date: string; end_date: string;
+  count: number; events: ReturnType<typeof busyIntervals>;
+}> {
   const isoDate = /^\d{4}-\d{2}-\d{2}$/;
   for (const key of ["after", "before"] as const) {
     if (params[key] !== undefined && !isoDate.test(params[key]!)) return { error: `${key} must be a date (YYYY-MM-DD)` };
@@ -185,7 +192,22 @@ export async function fetchCalendarEvents(
 
   if (!icsUrl) return { error: "Calendar URL is empty or env var not set" };
 
-  const ics = await httpGet(icsUrl);
+  const ics = await httpGet(icsUrl, 30_000, params.availability !== undefined);
+  if (params.availability !== undefined) {
+    if (!params.after || !params.before || params.availability !== Intl.DateTimeFormat().resolvedOptions().timeZone ||
+        localDate(startDt) !== params.after) return { error: "Calendar coverage unavailable" };
+    const last = new Date(endDt);
+    last.setDate(last.getDate() - 1);
+    if (localDate(last) !== params.before) return { error: "Calendar coverage unavailable" };
+    let events;
+    try {
+      events = busyIntervals(ics, startDt, endDt);
+    } catch {
+      return { error: "Calendar coverage unavailable" };
+    }
+    return { complete: true, fetched_at: new Date().toISOString(), start_date: params.after, end_date: params.before,
+      count: events.length, events };
+  }
   const events = parseEvents(ics, startDt, endDt);
   const formatted: CalendarEvent[] = events.map(({ fields: e, attendees }) => ({
     summary: unescape(e["SUMMARY"] ?? "No subject"),
