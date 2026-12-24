@@ -20,6 +20,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { authenticate, challenge, protectedResourceMetadata, type AuthConfig } from "./auth.js";
 import type { BridgeConfig } from "./config.js";
+import { ownerKey } from "./reminders.js";
 import { registerTools, type BridgeBackend, type ToolAudit } from "./tools.js";
 
 export const MCP_PATH = "/mcp";
@@ -46,13 +47,13 @@ export interface ServerOptions {
 }
 
 export function buildMcpServer(
-  config: BridgeConfig, now: () => Date = () => new Date(), backend?: BridgeBackend, audit?: ToolAudit,
+  config: BridgeConfig, now: () => Date = () => new Date(), backend?: BridgeBackend, audit?: ToolAudit, owner?: string,
 ): McpServer {
   const server = new McpServer(
     { name: config.name, version: "0.3.3" },
     config.instructions ? { instructions: config.instructions } : undefined,
   );
-  registerTools(server, config, now, backend, audit);
+  registerTools(server, config, now, backend, audit, owner);
   return server;
 }
 
@@ -241,7 +242,7 @@ export function createMcpHttpServer(options: ServerOptions): Server {
       const server = buildMcpServer({ ...config, instructions, tools }, options.now, options.backend, (tool, success) => {
         log(`tool outcome ip=${origin.ip} via=${origin.via} client=${client} ` +
             `tool=${encodeURIComponent(tool)} outcome=${success ? "success" : "failure"} id=${randomUUID()}`);
-      });
+      }, auth.clientId ? ownerKey(auth.sub, auth.clientId) : undefined);
       res.on("close", () => {
         void transport.close();
         void server.close();

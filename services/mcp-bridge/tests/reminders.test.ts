@@ -173,3 +173,44 @@ it("retries restoring an unsent claim before attempting delivery again", async (
     queue.close();
   }
 });
+
+it("isolates new jobs, keeps legacy jobs hidden and persists moves and cancellation", async () => {
+  const q = new ReminderQueue({ directory, prepare, log });
+  const at = Date.now() + 3000;
+  const add = (owner?: string) => q.schedule(at, "home", "route", "Private", owner, owner && "discord");
+  const legacy = add();
+  const other = add("other");
+  const id = add("client");
+  expect(add("client")).toBe(id);
+  expect(q.list("client").reminders.map(r => r.id)).toEqual([id]);
+  for (const denied of [legacy, other]) expect(() => q.change("client", denied)).toThrow();
+  q.change("client", id, at - 2000);
+  expect(q.schedule(at - 2000, "home", "route", "Private", "client", "discord")).toBe(id);
+  q.change("other", other);
+  q.close();
+  const resumed = new ReminderQueue({ directory, prepare, log });
+  expect(resumed.list("other").reminders).toEqual([]);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(deliver).toHaveBeenCalledExactlyOnceWith("home", "route", "Private", "mcp-reminder:" + id);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(deliver).toHaveBeenCalledTimes(2);
+  resumed.close();
+});
+
+it("refuses edits during preparation and after uncertain sends", async () => {
+  const q = new ReminderQueue({ directory, prepare, log });
+  const at = Date.now() + 1000;
+  const add = () => q.schedule(at, "home", "route", "test", "client", "imessage");
+  const id = add();
+  let release!: () => void;
+  prepare.mockImplementationOnce(() => new Promise(resolve => {
+    release = () => resolve(async onSent => { onSent(); throw new Error("unknown"); });
+  }));
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(() => q.change("client", id)).toThrow();
+  release();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(() => q.change("client", id, at + 5000)).toThrow();
+  expect(add).toThrow();
+  q.close();
+});

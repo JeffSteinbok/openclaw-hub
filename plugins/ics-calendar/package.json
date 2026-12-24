@@ -35,6 +35,7 @@
     }
   },
   "dependencies": {
-    "carapace-plugin-sdk": "^3.4.2"
+    "carapace-plugin-sdk": "^3.4.2",
+    "node-ical": "^0.27.7"
   }
 }

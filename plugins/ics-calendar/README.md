@@ -108,6 +108,8 @@ restricted.
 
 ### `ics_calendar_fetch`
 
+For availability, supply `availability` with the host IANA timezone and explicit inclusive `after` and `before` dates. This mode uses node-ical (Node 22+) to expand overlapping events and recurrences, preserving exclusive all-day ends, transparency and cancellation without returning titles. Unsupported recurrence dates or malformed intervals make coverage unavailable.
+
 - `calendar_id` — configured calendar id to fetch
 - `days` — number of days ahead to fetch (default `7`); ignored when `before` is given
 - `after` — first day to include, `YYYY-MM-DD` (default today)

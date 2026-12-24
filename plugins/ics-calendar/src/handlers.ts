@@ -5,6 +5,7 @@
  * Config is passed in; handlers never read env vars or plugin APIs directly.
  */
 
+import ical from "node-ical";
 import https from "node:https";
 import http from "node:http";
 
@@ -147,10 +148,51 @@ export function resolveUrl(url: string): string {
 // Handler
 // ---------------------------------------------------------------------------
 
+// Listing is intentionally lightweight. Availability must also account for
+// earlier starts, recurrence exceptions, transparency and calendar-day ends.
+export function busyIntervals(raw: string, from: Date, until: Date) {
+  const ics = raw.trim().replace(/\r?\n[ \t]/g, "");
+  const calendar = ics.replace(/^BEGIN:VTIMEZONE\r?$[\s\S]*?^END:VTIMEZONE\r?$/gmi, "");
+  const count = ics.match(/^BEGIN:VEVENT\r?$/gmi)?.length ?? 0;
+  if (!/^BEGIN:VCALENDAR\r?\n/i.test(ics) || !/\nEND:VCALENDAR$/i.test(ics) ||
+      !/^VERSION:2\.0\r?$/mi.test(ics) || /^(RDATE|EXRULE|FREEBUSY)[:;]/mi.test(calendar) ||
+      count !== (ics.match(/^END:VEVENT\r?$/gmi)?.length ?? 0) ||
+      count > 5000 || until.getTime() - from.getTime() > 9 * 86400_000) {
+    throw new Error("Calendar coverage unavailable");
+  }
+  const events = [];
+  let seen = 0;
+  for (const item of Object.values(ical.sync.parseICS(ics))) {
+    if (item?.type !== "VEVENT") continue;
+    // An override can be indexed by both day and instant.
+    const entries = new Set([item, ...Object.values(item.recurrences ?? {})]);
+    seen += entries.size;
+    for (const event of entries) {
+      if (!event.uid || !(event.start < event.end)) throw new Error("Invalid calendar interval");
+    }
+    for (const { start, end, isFullDay, event } of ical.expandRecurringEvent(item, {
+      from, to: new Date(until.getTime() - 1), expandOngoing: true,
+    })) {
+      if (events.length >= 5000) throw new Error("Too many calendar events");
+      events.push({
+        start: isFullDay ? localDate(start) : start.toISOString(),
+        end: isFullDay ? localDate(end) : end.toISOString(),
+        is_all_day: isFullDay, is_cancelled: event.status === "CANCELLED",
+        busy_type: event.transparency === "TRANSPARENT" ? "free" : "busy",
+      });
+    }
+  }
+  if (seen !== count) throw new Error("Incomplete calendar");
+  return events;
+}
+
 export async function fetchCalendarEvents(
-  params: { calendar_id?: string; url?: string; label?: string; days?: number; after?: string; before?: string },
+  params: { availability?: string; calendar_id?: string; url?: string; label?: string; days?: number; after?: string; before?: string },
   config: IcsCalendarConfig,
-): Promise<CalendarFetchResult | CalendarError> {
+): Promise<CalendarFetchResult | CalendarError | {
+  complete: true; fetched_at: string; start_date: string; end_date: string;
+  count: number; events: ReturnType<typeof busyIntervals>;
+}> {
   const isoDate = /^\d{4}-\d{2}-\d{2}$/;
   for (const key of ["after", "before"] as const) {
     if (params[key] !== undefined && !isoDate.test(params[key]!)) return { error: `${key} must be a date (YYYY-MM-DD)` };
@@ -186,6 +228,13 @@ export async function fetchCalendarEvents(
   if (!icsUrl) return { error: "Calendar URL is empty or env var not set" };
 
   const ics = await httpGet(icsUrl);
+  if (params.availability !== undefined) {
+    if (!params.after || !params.before || params.availability !== Intl.DateTimeFormat().resolvedOptions().timeZone ||
+        localDate(startDt) !== params.after) return { error: "Calendar coverage unavailable" };
+    const events = busyIntervals(ics, startDt, endDt);
+    return { complete: true, fetched_at: new Date().toISOString(), start_date: params.after, end_date: params.before,
+      count: events.length, events };
+  }
   const events = parseEvents(ics, startDt, endDt);
   const formatted: CalendarEvent[] = events.map(({ fields: e, attendees }) => ({
     summary: unescape(e["SUMMARY"] ?? "No subject"),

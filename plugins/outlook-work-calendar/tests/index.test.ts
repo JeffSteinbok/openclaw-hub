@@ -149,6 +149,17 @@ describe("outlook_work_calendar_fetch", () => {
     expect(result.error).toContain(message);
   });
 
+  it.each([
+    [{}, false], [{ Items: [], IncludesLastItemInRange: false }, false], [{ Items: [] }, true],
+  ])("distinguishes missing or partial work feeds from empty ones (%j)", async (RootFolder, expected) => {
+    mockHttp(JSON.stringify({ Body: { ResponseMessages: { Items: [{ ResponseClass: "Success", RootFolder }] } } }));
+    const { api } = await loadPlugin();
+    const result = resultText(await api.tools.outlook_work_calendar_fetch.execute("id", {
+      availability: "America/Los_Angeles", days: 1,
+    }));
+    expect(!!result.complete).toBe(expected);
+  });
+
   it("supports past date ranges, which the days window cannot reach", async () => {
     mockHttp(WORK_EVENTS_RESPONSE);
     const { api } = await loadPlugin();

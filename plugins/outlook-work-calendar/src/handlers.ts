@@ -57,7 +57,7 @@ interface FindItemResponse {
       Items?: Array<{
         ResponseClass?: string;
         ResponseCode?: string;
-        RootFolder?: { Items?: Array<Record<string, unknown>> };
+        RootFolder?: { IncludesLastItemInRange?: boolean; TotalItemsInView?: number; Items?: Array<Record<string, unknown>> };
       }>;
     };
   };
@@ -101,7 +101,7 @@ export const WORK_CALENDAR_DAYS = 28;
 
 export async function fetchWorkCalendar(
   config: OutlookWorkCalendarConfig,
-  params: { days?: number | string; after?: string; before?: string },
+  params: { availability?: string; days?: number | string; after?: string; before?: string },
 ): Promise<unknown> {
   const { calendarUrl, folderId } = config;
   if (!calendarUrl) return { error: "OUTLOOK_WORK_CALENDAR_URL is not set" };
@@ -151,6 +151,21 @@ export async function fetchWorkCalendar(
   }
   if (!message?.RootFolder) {
     return { error: "Published work calendar did not return calendar data." };
+  }
+  if (params.availability !== undefined) {
+    const { Items, IncludesLastItemInRange, TotalItemsInView } = message.RootFolder;
+    if (params.availability !== "America/Los_Angeles" || !Array.isArray(Items) ||
+        data?.Body?.ResponseMessages?.Items?.length !== 1 || message.ResponseClass !== "Success" ||
+        (message.ResponseCode && message.ResponseCode !== "NoError") || IncludesLastItemInRange === false ||
+        (TotalItemsInView !== undefined && TotalItemsInView !== Items.length)) {
+      return { error: "Work calendar coverage unavailable" };
+    }
+    const events = Items.map(e => ({
+      start: e.Start, end: e.End, is_all_day: e.IsAllDayEvent ?? false,
+      is_cancelled: e.IsCancelled === true, busy_type: e.FreeBusyType ?? "busy",
+    }));
+    return { complete: true, fetched_at: new Date().toISOString(), start_date: startDate, end_date: lastDay,
+      count: events.length, events };
   }
   const events = (message.RootFolder.Items ?? []).map(formatEvent);
   return { start_date: startDate, end_date: lastDay, count: events.length, events };

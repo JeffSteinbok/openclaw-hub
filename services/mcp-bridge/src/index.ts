@@ -118,14 +118,15 @@ if (store.isPaired()) {
       return gateway.send(dest, message);
     },
     ...(remindersEnabled ? {
-      remind: (at: number, name: string, message: string) => {
+      queue: () => reminders,
+      remind: (at: number, name: string, message: string, owner: string, channel: string) => {
         if (!reminders) throw new Error("reminder queue unavailable");
         const current = store.loadDestinations();
         const expected = routeKey(destinations[name]);
         if (!Object.hasOwn(current, name) || routeKey(current[name]) !== expected) {
           throw new Error("reminder destination changed; restart the bridge before scheduling");
         }
-        return reminders.schedule(at, name, expected, message);
+        return reminders.schedule(at, name, expected, message, owner, channel);
       },
     } : {}),
     destinations: Object.fromEntries(Object.entries(destinations).map(([n, d]) => [n, d.channel])),

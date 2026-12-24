@@ -36,8 +36,9 @@ export const createEntry = definePlugin({
         before: Type.Optional(Type.String({ description: "Last day to include, inclusive (ISO date). Pass the same value as `after` to query a single day." })),
         start_date: Type.Optional(Type.String({ description: "Alias for after (YYYY-MM-DD)." })),
         end_date: Type.Optional(Type.String({ description: "Alias for before (YYYY-MM-DD, inclusive)." })),
+        availability: Type.Optional(Type.String({ description: "Return only busy intervals for availability in this IANA timezone." })),
       }),
-      async execute({ days, after, before, start_date, end_date }, config, ctx) {
+      async execute({ availability, days, after, before, start_date, end_date }, config, ctx) {
         try {
           const decision = checkAccess(config.access, "calendars", WORK_CALENDAR_ID, "read", ctx);
           if (!decision.allowed) return { error: decision.message };
@@ -45,7 +46,7 @@ export const createEntry = definePlugin({
             calendarUrl: config.calendarUrl?.trim() || process.env.OUTLOOK_WORK_CALENDAR_URL || "",
             folderId: config.folderId?.trim() || process.env.OUTLOOK_WORK_FOLDER_ID || "",
           };
-          return await fetchWorkCalendar(pluginConfig, { days, after: after ?? start_date, before: before ?? end_date });
+          return await fetchWorkCalendar(pluginConfig, { availability, days, after: after ?? start_date, before: before ?? end_date });
         } catch (e) {
           return { error: (e as Error).message };
         }

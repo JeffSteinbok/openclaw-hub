@@ -217,3 +217,36 @@ END:VCALENDAR`);
     expect(data).toHaveProperty("error");
   });
 });
+
+it("includes overlaps and recurring occurrences, retaining only availability fields", async () => {
+  const ics = [
+    "BEGIN:VCALENDAR", "VERSION:2.0", "BEGIN:VEVENT", "UID:earlier", "DTSTART;VALUE=DATE:20260307",
+    "DTEND;VALUE=DATE:20260309", "SUMMARY:Private title", "END:VEVENT",
+    "BEGIN:VEVENT", "UID:series", "DTSTART:20260301T160000Z", "DTEND:20260301T170000Z",
+    "RRULE:FREQ=DAILY;COUNT=10", "TRANSP:TRANSPARENT", "END:VEVENT", "END:VCALENDAR",
+  ].join("\r\n");
+  mockHttp(ics);
+  const { api } = await loadPlugin();
+  const args = { url: "https://example.test/calendar", after: "2026-03-08", before: "2026-03-08",
+    availability: Intl.DateTimeFormat().resolvedOptions().timeZone };
+  const result = resultText(await api.tools.ics_calendar_fetch.execute("id", args));
+  expect(result).toMatchObject({ complete: true, count: 2, events: [
+    { start: "2026-03-07", end: "2026-03-09", is_all_day: true, busy_type: "busy" },
+    { start: "2026-03-08T16:00:00.000Z", busy_type: "free" },
+  ] });
+  expect(JSON.stringify(result)).not.toContain("Private title");
+  mockHttp("<html>unavailable</html>");
+  expect(resultText(await api.tools.ics_calendar_fetch.execute("id", args)).error).toBeTruthy();
+});
+
+it("counts recurrence overrides once and uses their moved times", async () => {
+  const { busyIntervals } = await import("../src/handlers.js");
+  const data = [
+    "BEGIN:VCALENDAR", "VERSION:2.0", "BEGIN:VEVENT", "UID:s", "DTSTART:20261215T120000Z",
+    "DTEND:20261215T130000Z", "RRULE:FREQ=DAILY", "END:VEVENT",
+    "BEGIN:VEVENT", "UID:s", "DTSTART:20261216T140000Z", "DTEND:20261216T150000Z",
+    "RECURRENCE-ID:20261216T120000Z", "END:VEVENT", "END:VCALENDAR",
+  ].join("\r\n");
+  expect(busyIntervals(data, new Date("2026-12-16"), new Date("2026-12-17")))
+    .toMatchObject([{ start: "2026-12-16T14:00:00.000Z", end: "2026-12-16T15:00:00.000Z" }]);
+});
