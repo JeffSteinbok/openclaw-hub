@@ -11,6 +11,8 @@ import {
   amazonGetOrder,
   amazonSearch,
   amazonGetProduct,
+  amazonKindleBooks,
+  amazonKindleHighlights,
   amazonGetCart,
   amazonAddToCart,
   amazonRemoveFromCart,
@@ -30,7 +32,7 @@ export const createEntry = definePlugin({
   id: "octo-satellite",
   name: "Octo Satellite",
   description:
-    "Interface to Octo Satellite local proxy. Amazon orders and Monarch Money finances.",
+    "Interface to Octo Satellite local proxy. Amazon shopping, Kindle notebooks and Monarch Money finances.",
 
   configSchema: Type.Object({
     token: Type.Optional(
@@ -143,6 +145,43 @@ export const createEntry = definePlugin({
           baseUrl: config.baseUrl?.trim() || "http://localhost:9000",
         };
         return await amazonGetProduct({ asin: trimmedAsin }, satelliteConfig);
+      },
+    }),
+
+    tool({
+      name: "amazon_kindle_books",
+      label: "List Kindle Books",
+      description: "List Kindle books with highlights or notes. Returns ASIN, title and author for each book.",
+      parameters: Type.Object({}),
+      async execute(_params, config) {
+        const satelliteConfig: SatelliteConfig = {
+          token: config.token?.trim() || process.env.OCTO_SATELLITE_TOKEN?.trim() || undefined,
+          baseUrl: config.baseUrl?.trim() || "http://localhost:9000",
+        };
+        return await amazonKindleBooks(satelliteConfig);
+      },
+    }),
+
+    tool({
+      name: "amazon_kindle_highlights",
+      label: "Get Kindle Highlights",
+      description:
+        "Get highlights and notes for one Kindle book by ASIN. " +
+        "Returns color, location, highlighted text and note for each entry.",
+      parameters: Type.Object({
+        asin: Type.String({
+          description: "Book ASIN from amazon_kindle_books",
+        }),
+      }),
+      async execute({ asin }, config) {
+        const trimmedAsin = asin?.trim();
+        if (!trimmedAsin) return { error: "asin is required" };
+
+        const satelliteConfig: SatelliteConfig = {
+          token: config.token?.trim() || process.env.OCTO_SATELLITE_TOKEN?.trim() || undefined,
+          baseUrl: config.baseUrl?.trim() || "http://localhost:9000",
+        };
+        return await amazonKindleHighlights({ asin: trimmedAsin }, satelliteConfig);
       },
     }),
 

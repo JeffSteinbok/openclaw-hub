@@ -133,6 +133,43 @@ describe("satellite plugin", () => {
     });
   });
 
+  describe("amazon_kindle_books", () => {
+    it("lists annotated books with the configured satellite and token", async () => {
+      const { api } = await loadPlugin({ token: "test-token", baseUrl: "http://satellite:9000" });
+      const books = [{ asin: "B0TEST", title: "Example", author: "A. Writer" }];
+      mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ provider: "amazon", books }) });
+
+      const result = await api.tools.amazon_kindle_books.execute("books", {});
+      expect(mockFetch).toHaveBeenCalledWith("http://satellite:9000/amazon/kindle/books", {
+        method: "GET",
+        headers: { Accept: "application/json", Authorization: "Bearer test-token" },
+      });
+      expect(JSON.parse((result as { content: [{ text: string }] }).content[0].text).books).toEqual(books);
+    });
+  });
+
+  describe("amazon_kindle_highlights", () => {
+    it("trims and encodes the ASIN and returns highlights and notes", async () => {
+      const { api } = await loadPlugin();
+      const highlights = [{ color: "yellow", location: "42", text: "Example", note: "Test" }];
+      mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ highlights }) });
+
+      const result = await api.tools.amazon_kindle_highlights.execute("highlights", { asin: " A/B?# " });
+      expect(mockFetch).toHaveBeenCalledWith(
+        "http://localhost:9000/amazon/kindle/books/A%2FB%3F%23/highlights",
+        expect.objectContaining({ method: "GET" }),
+      );
+      expect(JSON.parse((result as { content: [{ text: string }] }).content[0].text).highlights).toEqual(highlights);
+    });
+
+    it.each([{}, { asin: "  " }])("rejects an empty ASIN before fetching", async (params) => {
+      const { api } = await loadPlugin();
+      const result = await api.tools.amazon_kindle_highlights.execute("invalid", params);
+      expect(JSON.parse((result as { content: [{ text: string }] }).content[0].text).error).toBe("asin is required");
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+  });
+
   describe("amazon_get_cart", () => {
     it("returns cart contents", async () => {
       const { api } = await loadPlugin({ token: "test-token", baseUrl: "http://localhost:9000" });
