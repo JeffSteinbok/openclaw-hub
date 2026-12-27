@@ -8,8 +8,11 @@
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import http from "node:http";
+import fs from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { EventEmitter } from "node:events";
-import { recheck } from "../src/handlers.js";
+import { DEFAULT_COLLAGE_CAMERAS, recheck } from "../src/handlers.js";
 
 beforeEach(() => {
   vi.restoreAllMocks();
@@ -955,7 +958,14 @@ describe("hass_camera_list", () => {
     const names = data.cameras.map((c) => c.name);
     expect(names).toContain("front-doorbell");
     expect(names).toContain("driveway");
-    expect(names).toContain("garage");
+    expect(data.cameras).toContainEqual({ name: "garage", entity_id: "camera.garage_camera_high_resolution_channel" });
+    expect(data.cameras).toContainEqual({ name: "garage-door-3", entity_id: "camera.garage_garage_door_3_camera" });
+    expect(DEFAULT_COLLAGE_CAMERAS).toEqual([
+      "front-doorbell", "front-doorbell-package", "driveway", "backyard-left", "backyard-right", "garage",
+    ]);
+    for (const tool of ["hass_camera_snapshot", "hass_camera_collage"]) {
+      expect(JSON.stringify(api.tools[tool].parameters)).toContain(names.join(", "));
+    }
     for (const cam of data.cameras) {
       expect(typeof cam.entity_id).toBe("string");
       expect(cam.entity_id.startsWith("camera.")).toBe(true);
@@ -968,6 +978,19 @@ describe("hass_camera_list", () => {
 // ---------------------------------------------------------------------------
 
 describe("hass_camera_snapshot", () => {
+  it("requests the Door 3 proxy and stops on a failed fetch", async ({ onTestFinished }) => {
+    const captureDir = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "door-snapshot-")));
+    onTestFinished(() => fs.rmSync(captureDir, { recursive: true, force: true }));
+    const { api } = await loadPlugin({ captureDir });
+    mockHttp("unavailable", 503);
+    const result = await api.tools["hass_camera_snapshot"].execute("id", { camera_name: "garage-door-3" });
+    expect(resultText(result)).toMatchObject({ error: expect.stringContaining("Snapshot failed") });
+    expect(http.request).toHaveBeenCalledExactlyOnceWith(
+      "http://ha.example.test:8123/api/camera_proxy/camera.garage_garage_door_3_camera",
+      expect.objectContaining({ method: "GET" }), expect.any(Function),
+    );
+  });
+
   it("returns error for unknown camera name", async () => {
     const { api } = await loadPlugin();
     const data = resultText(await api.tools["hass_camera_snapshot"].execute("id", { camera_name: "nonexistent" }));

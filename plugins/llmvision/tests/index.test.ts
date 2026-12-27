@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import http from "node:http";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,13 +11,14 @@ afterEach(() => vi.restoreAllMocks());
 function mockHttp(body: string | Buffer, statusCode = 200, beforeResponse?: () => void) {
   const res = new EventEmitter() as NodeJS.EventEmitter & { statusCode: number; headers: Record<string,string> };
   res.statusCode = statusCode; res.headers = {};
-  const req = new EventEmitter() as NodeJS.EventEmitter & { destroy:()=>void; end:()=>void; write:()=>void };
+  const req = new EventEmitter() as NodeJS.EventEmitter & { destroy:()=>void; end:()=>void; write:(data: string)=>void };
   req.destroy = vi.fn(); req.end = vi.fn(); req.write = vi.fn();
   vi.spyOn(http, "request").mockImplementationOnce((_url, _opts, cb) => {
     if (cb) cb(res as Parameters<typeof cb>[0]);
     setTimeout(() => { beforeResponse?.(); res.emit("data", typeof body === "string" ? Buffer.from(body) : body); res.emit("end"); }, 0);
     return req as unknown as ReturnType<typeof http.request>;
   });
+  return req;
 }
 
 interface ToolDef { name: string; description: string; execute: (id: string, params: Record<string,unknown>) => Promise<unknown> }
@@ -96,7 +98,63 @@ describe("llmvision_create_event", () => {
     expect(data).toMatchObject({ error: expect.stringContaining("Invalid") });
   });
 
-  it("creates event with valid params", async () => {
+  const camera = { title: "Motion", description: "At door", camera_entity: "camera.front" };
+  const image_path = "/media/llmvision/snapshots/event 1.jpg";
+
+  it.each([undefined, "", "  ", "/Users/me/.openclaw/media/event.jpg", "/media/../x.jpg", "/media/%2e%2e/x.jpg"])(
+    "rejects missing or non-HA paths without a request: %s", async (path) => {
+      const { api } = await loadPlugin();
+      const request = vi.spyOn(http, "request").mockImplementation(() => { throw new Error("unexpected request"); });
+      const data = resultText(await api.tools.llmvision_create_event.execute("id", { ...camera, image_path: path }));
+      expect(data).toHaveProperty("error");
+      expect(request).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([[404, "missing"], [200, "<html>"], [200, Buffer.from([0xff, 0xd8, 0xff, 0xd9])]] as const)(
+    "never POSTs after a failed or corrupt frame GET (%i)", async (status, frame) => {
+      const { api } = await loadPlugin();
+      mockHttp(frame, status);
+      const data = resultText(await api.tools.llmvision_create_event.execute("id", { ...camera, image_path }));
+      expect(data).toHaveProperty("error");
+      expect(http.request).toHaveBeenCalledExactlyOnceWith(
+        "http://ha.local:8123/media/local/llmvision/snapshots/event%201.jpg",
+        expect.objectContaining({ method: "GET" }), expect.any(Function),
+      );
+    },
+  );
+
+  it("rejects OpenClaw paths even without camera metadata", async () => {
+    const { api } = await loadPlugin();
+    const request = vi.spyOn(http, "request").mockImplementation(() => { throw new Error("unexpected request"); });
+    const data = resultText(await api.tools.llmvision_create_event.execute("id", {
+      title: "Note", description: "At door", image_path: "/Users/me/.openclaw/media/event.jpg",
+    }));
+    expect(data).toHaveProperty("error");
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("never POSTs after a network failure", async () => {
+    const { api } = await loadPlugin();
+    const request = vi.spyOn(http, "request").mockImplementation(() => { throw new Error("offline"); });
+    const data = resultText(await api.tools.llmvision_create_event.execute("id", { ...camera, image_path }));
+    expect(data).toHaveProperty("error");
+    expect(request).toHaveBeenCalledExactlyOnceWith(expect.any(String), expect.objectContaining({ method: "GET" }), expect.any(Function));
+  });
+
+  it.skipIf(spawnSync("ffmpeg", ["-version"]).status !== 0)("checks the JPEG then POSTs the exact path and camera metadata", async () => {
+    const { api } = await loadPlugin();
+    const jpeg = execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "color=s=32x32", "-frames:v", "1", "-f", "mjpeg", "-"]);
+    mockHttp(jpeg);
+    const post = mockHttp("[]");
+    const data = resultText(await api.tools.llmvision_create_event.execute("id", { ...camera, image_path }));
+    expect(data).toHaveProperty("result");
+    expect(http.request).toHaveBeenNthCalledWith(2, "http://ha.local:8123/api/services/llmvision/create_event",
+      expect.objectContaining({ method: "POST" }), expect.any(Function));
+    expect(JSON.parse(vi.mocked(post.write).mock.calls[0][0])).toEqual({ ...camera, image_path });
+  });
+
+  it("creates an intentional text-only event", async () => {
     mockHttp(JSON.stringify([{}]));
     const { api } = await loadPlugin();
     const data = resultText(await api.tools["llmvision_create_event"].execute("id", { title: "Motion", description: "Person at door", label: "Person" }));

@@ -242,6 +242,7 @@ export const CAMERAS: Record<string, string> = {
   driveway: "camera.driveway_camera_high_resolution_channel",
   "family-room": "camera.family_room_camera_high_resolution_channel",
   garage: "camera.garage_camera_high_resolution_channel",
+  "garage-door-3": "camera.garage_garage_door_3_camera",
 };
 
 export const DEFAULT_COLLAGE_CAMERAS = [

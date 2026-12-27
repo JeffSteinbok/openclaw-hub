@@ -2,6 +2,7 @@
  * LLM Vision handlers — pure business logic, no plugin SDK or typebox imports.
  */
 
+import { execFile } from "node:child_process";
 import fs from "node:fs";
 import { ensureMediaDirectory, writeCameraMedia } from "../../camera-media.js";
 import https from "node:https";
@@ -43,12 +44,21 @@ function httpRequest(method: "GET" | "POST", url: string, headers: Record<string
   });
 }
 
-function httpRequestBinary(url: string, headers: Record<string, string>, ms = 20_000): Promise<{ status: number; buffer: Buffer }> {
+function httpRequestBinary(url: string, headers: Record<string, string>, ms = 20_000, maxBytes = Infinity): Promise<{ status: number; buffer: Buffer }> {
   return new Promise((resolve, reject) => {
     const mod = url.startsWith("https") ? https : http;
     const req = mod.request(url, { method: "GET", headers, timeout: ms }, (res) => {
       const chunks: Buffer[] = [];
-      res.on("data", (c: Buffer) => chunks.push(c));
+      res.on("error", reject);
+      let bytes = 0;
+      res.on("data", (c: Buffer) => {
+        bytes += c.length;
+        if (bytes > maxBytes) {
+          res.destroy(new Error("Image too large"));
+          return;
+        }
+        chunks.push(c);
+      });
       res.on("end", () => resolve({ status: res.statusCode ?? 0, buffer: Buffer.concat(chunks) }));
     });
     req.on("error", reject);
@@ -140,6 +150,26 @@ export async function analyzeImage(config: LlmVisionConfig, params: {
   return { result: res.output };
 }
 
+// HA stores /media/foo.jpg on disk and serves that same file at /media/local/foo.jpg.
+async function checkEventFrame({ server, token }: LlmVisionConfig, imagePath: string): Promise<boolean> {
+  if (!imagePath.startsWith("/media/") || !/\.jpe?g$/i.test(imagePath)) return false;
+  const segments = imagePath.slice("/media/".length).split("/");
+  if (segments.some(s => !s || s === "." || s === ".." || /[%?#\\\x00-\x1f]/.test(s))) return false;
+  const url = server + "/media/local/" + segments.map(encodeURIComponent).join("/");
+  const { status, buffer } = await httpRequestBinary(url, { Authorization: `Bearer ${token}` }, 15_000, 20 * 1024 * 1024);
+  if (status !== 200 || buffer.length < 4 || buffer.readUInt16BE(0) !== 0xffd8 ||
+      buffer.readUInt16BE(buffer.length - 2) !== 0xffd9) return false;
+
+  // Decode the frame in memory with the same ffmpeg used for camera collages.
+  return new Promise<boolean>((resolve) => {
+    const decoder = execFile("ffmpeg", [
+      "-v", "error", "-xerror", "-abort_on", "empty_output", "-err_detect", "explode",
+      "-f", "mjpeg", "-i", "pipe:0", "-frames:v", "1", "-f", "null", "-",
+    ], { timeout: 10_000, killSignal: "SIGKILL" }, (error, _, stderr) => resolve(!error && !stderr));
+    decoder.stdin!.on("error", () => resolve(false)).end(buffer);
+  });
+}
+
 export async function createEvent(config: LlmVisionConfig, params: {
   title: string; description: string; label?: string;
   image_path?: string; camera_entity?: string; start_time?: string; end_time?: string;
@@ -150,10 +180,16 @@ export async function createEvent(config: LlmVisionConfig, params: {
   if (params.label && !VALID_LABELS.includes(params.label as typeof VALID_LABELS[number])) {
     return { error: `Invalid label '${params.label}'` };
   }
+  if (params.camera_entity && !params.image_path?.trim()) {
+    return { error: "Camera events need an existing HA image_path. Use hass_camera_snapshot for live views." };
+  }
+  if (params.image_path !== undefined && !await checkEventFrame(config, params.image_path).catch(() => false)) {
+    return { error: "image_path must identify a readable JPEG under Home Assistant /media/." };
+  }
   const body: Record<string, unknown> = { title: params.title, description: params.description };
   if (params.label) body.label = params.label;
   if (params.image_path) body.image_path = params.image_path;
-  if (params.camera_entity) body.entity_id = params.camera_entity;
+  if (params.camera_entity) body.camera_entity = params.camera_entity;
   if (params.start_time) body.start_time = params.start_time;
   if (params.end_time) body.end_time = params.end_time;
   const res = await haPost(server, token, "/api/services/llmvision/create_event", body);
