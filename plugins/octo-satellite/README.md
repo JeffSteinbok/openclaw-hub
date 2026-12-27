@@ -10,6 +10,8 @@ OpenClaw plugin providing structured access to the [Octo Satellite](https://gith
 | [`amazon_get_order`](#tool-amazon_get_order) | Get full order details including tracking info |
 | [`amazon_search`](#tool-amazon_search) | Search Amazon product catalog |
 | [`amazon_get_product`](#tool-amazon_get_product) | Get product details by ASIN |
+| [`amazon_kindle_books`](#tool-amazon_kindle_books) | List Kindle books with highlights or notes |
+| [`amazon_kindle_highlights`](#tool-amazon_kindle_highlights) | Read highlights and notes for one book |
 | [`amazon_get_cart`](#tool-amazon_get_cart) | View current Amazon cart contents |
 | [`amazon_add_to_cart`](#tool-amazon_add_to_cart) | Add item to Amazon cart by ASIN |
 | [`amazon_remove_from_cart`](#tool-amazon_remove_from_cart) | Remove item from Amazon cart |
@@ -83,6 +85,20 @@ Set Octo Satellite under `plugins.entries["octo-satellite"].config`:
 ### `amazon_get_product`
 
 - `asin` — required Amazon product identifier (e.g. `B0FQFB8FMG`)
+
+<a id="tool-amazon_kindle_books"></a>
+
+### `amazon_kindle_books`
+
+No parameters. Returns the ASIN, title and author of each book with highlights or notes.
+
+<a id="tool-amazon_kindle_highlights"></a>
+
+### `amazon_kindle_highlights`
+
+- `asin` — required book ASIN from `amazon_kindle_books`
+
+Returns highlights with color, location, text and notes. Satellite handles pagination.
 
 <a id="tool-amazon_get_cart"></a>
 

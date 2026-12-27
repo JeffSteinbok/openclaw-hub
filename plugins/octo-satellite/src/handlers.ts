@@ -101,6 +101,22 @@ export async function amazonGetProduct(
   });
 }
 
+export async function amazonKindleBooks(
+  config: SatelliteConfig,
+): Promise<unknown> {
+  return withErrorCatch(() => satelliteFetch(config, "/amazon/kindle/books"));
+}
+
+export async function amazonKindleHighlights(
+  params: { asin: string },
+  config: SatelliteConfig,
+): Promise<unknown> {
+  return withErrorCatch(() => satelliteFetch(
+    config,
+    `/amazon/kindle/books/${encodeURIComponent(params.asin)}/highlights`
+  ));
+}
+
 export async function amazonGetCart(
   config: SatelliteConfig,
 ): Promise<unknown> {
